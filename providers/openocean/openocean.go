@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	openOceanBaseURL = "https://open-api-pro.openocean.finance"
+	openOceanBaseURL = "https://open-api-pro.de1.exchange"
 	apiKeyHeader     = "apikey"
 )
 
