@@ -25,33 +25,21 @@ type Client struct {
 }
 
 func NewClient(endpoint string, client *http.Client) *Client {
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+	return &Client{endpoint: endpoint, http: httpClient(client)}
+}
+
+func httpClient(client *http.Client) *http.Client {
+	if client != nil {
+		return client
 	}
-	return &Client{endpoint: endpoint, http: client}
+	return &http.Client{Timeout: 10 * time.Second}
 }
 
 // Bounds gets all observations in one request. Keys are unqualified asset symbols.
 func (c *Client) Bounds(ctx context.Context) (map[string]AssetBounds, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint, nil)
+	raw, err := get(ctx, c.http, c.endpoint)
 	if err != nil {
-		return nil, err
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("trade.xyz bounds: HTTP %d", resp.StatusCode)
-	}
-	const limit = 1 << 20
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > limit {
-		return nil, errors.New("trade.xyz bounds response exceeds 1 MiB")
+		return nil, fmt.Errorf("trade.xyz bounds: %w", err)
 	}
 	var snapshot struct {
 		Assets map[string]AssetBounds `json:"assets"`
@@ -63,4 +51,28 @@ func (c *Client) Bounds(ctx context.Context) (map[string]AssetBounds, error) {
 		return nil, errors.New("trade.xyz bounds response has no assets")
 	}
 	return snapshot.Assets, nil
+}
+
+func get(ctx context.Context, client *http.Client, endpoint string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	const limit = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > limit {
+		return nil, errors.New("trade.xyz response exceeds 1 MiB")
+	}
+	return raw, nil
 }
