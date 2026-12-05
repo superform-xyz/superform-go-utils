@@ -14,12 +14,26 @@ Construct `NewInfoClient(endpoint, httpClient, options...)` with the caller's
 HTTP client; a nil client uses a five-second timeout. An empty endpoint selects
 the public mainnet info endpoint, so applications requiring explicit
 configuration must validate it in their adapter. Named methods cover account
-state, spot state, agents, perp and spot metadata, order status, user request
-allowance and raw non-funding ledger pages. `UserAbstraction` reads the account
+state (native or per builder exchange with `DexClearinghouseState`), spot state,
+agents, perp and spot metadata, per-exchange perp markets with live contexts
+(`PerpMetaAndAssetCtxs`), published perp categories (`PerpCategories`), order
+status, user request allowance and raw non-funding ledger pages. `UserAbstraction` reads the account
 mode, `PreTransferCheck` reads a route’s transfer fee and sanctions status, and
 `SpotClearinghouseStateWithMaintenance` reads indexed balances and per-token
 maintenance headroom in a single response.
 `Post` supports other info request/response shapes without another transport.
+
+Every named read is built from an exported `InfoRequest` constructor, such as
+`ClearinghouseStateRequest(user, dex)` or `PerpMetaAndAssetCtxsRequest(dex)`.
+Applications that wrap `Post` with their own budget use the same constructors
+and response types instead of assembling wire payloads, and can key request
+weights and metrics on `InfoRequest.Type`.
+
+Perp market metadata keeps missing `szDecimals` and `marginMode` as nil: the
+venue omits `marginMode` for normal markets, and a missing precision must not
+be mistaken for whole-unit trading. `PerpCategory` labels are verbatim; mapping
+them to application categories, and resolving conflicting labels, belongs to
+callers.
 
 There are no automatic retries, budgets or caches. Applications retain request
 weight reservation, fleet limits, pagination/checkpoints, source selection,
@@ -126,10 +140,10 @@ func verifyOrder(order hl.OrderWire, nonce, expiry int64, signature []byte) (str
 }
 ```
 
-For request accounting, `InfoClient.Post` accepts the exported wire response
-types and returns dispatch, status and venue Date metadata. Wrap that single
-attempt with the application's limiter and budget rather than adding another
-provider HTTP implementation.
+For request accounting, pass an `InfoRequest` and its exported response type
+to `InfoClient.Post`, which returns dispatch, status and venue Date metadata.
+Wrap that single attempt with the application's limiter and budget rather than
+adding another provider HTTP implementation.
 
 ## HyperCore reads
 
