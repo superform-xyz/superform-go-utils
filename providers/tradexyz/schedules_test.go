@@ -2,6 +2,7 @@ package tradexyz
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,20 +17,21 @@ func TestScheduleDocuments(t *testing.T) {
 			if r.Method != http.MethodGet {
 				t.Errorf("method %s", r.Method)
 			}
-			if failure && strings.HasSuffix(r.URL.Path, "india.md") {
+			switch {
+			case failure && r.URL.Path == "/hours.md":
 				http.Error(w, "unavailable", 503)
-				return
+			case r.URL.Path == "/llms.txt":
+				fmt.Fprint(w, "# Docs\n- [Korea](/perpetuals/markets/stocks/korea.md): stocks\n- [About](/index.md): about")
+			case strings.HasSuffix(r.URL.Path, "specification-index.md"):
+				const row = `<tr data-market-coin="xyz:%s"><td>Refer to <a href="%s">hours</a></td><td>%s</td><td>weekends</td><td>index</td></tr>`
+				rows := fmt.Sprintf(row, "A", "/hours#open", "±5%")
+				if strings.HasPrefix(r.URL.Path, "/consolidated-resources/") {
+					rows = fmt.Sprintf(row, "A", "/hours#open", "±2%") + fmt.Sprintf(row, "B", "https://example.com/calendar", "10%")
+				}
+				fmt.Fprint(w, "# Specifications\n<table>"+columns+rows+"</table>")
+			default:
+				fmt.Fprint(w, "# Published "+r.URL.Path)
 			}
-			if !strings.HasSuffix(r.URL.Path, "specification-index.md") {
-				fmt.Fprint(w, "# Published hours")
-				return
-			}
-			const row = `<tr data-market-coin="xyz:%s"><td>Refer to <a href="/hours#open">hours</a></td><td>%s</td><td>weekends</td><td>index</td></tr>`
-			rows := fmt.Sprintf(row, "A", "±5%")
-			if strings.HasPrefix(r.URL.Path, "/consolidated-resources/") {
-				rows = fmt.Sprintf(row, "A", "±2%") + fmt.Sprintf(row, "B", "10%")
-			}
-			fmt.Fprint(w, "# Specifications\n<table>"+columns+rows+"</table>")
 		}))
 		docs, err := NewScheduleClient(server.URL, server.Client()).Documents(t.Context())
 		server.Close()
@@ -43,8 +45,13 @@ func TestScheduleDocuments(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := docs.Markets["xyz:A"]
-		if len(docs.Markets) != 2 || a.DiscoveryBound != "±5%" || a.ExternalHours != "Refer to hours" || a.ExternalLink != "/hours#open" || docs.Holidays != "# Published hours" {
-			t.Fatalf("unexpected published schedule: %+v", docs)
+		if len(docs.Markets) != 2 || a.DiscoveryBound != "±5%" || a.ExternalHours != "Refer to hours" || a.ExternalLink != "/hours#open" {
+			t.Fatalf("unexpected markets: %+v", docs.Markets)
+		}
+		// Index market pages and linked pages are fetched; other documentation and external links are not.
+		want := map[string]string{"/hours": "# Published /hours.md", "/perpetuals/markets/stocks/korea": "# Published /perpetuals/markets/stocks/korea.md"}
+		if docs.Holidays != "# Published /perpetuals/specifications-and-schedules/holiday-closures.md" || !maps.Equal(docs.Pages, want) {
+			t.Fatalf("unexpected pages: %q %q", docs.Holidays, docs.Pages)
 		}
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -13,15 +15,31 @@ import (
 
 const DocsURL = "https://docs.trade.xyz"
 
+// Documentation paths the schedule publication is read from.
+const (
+	specificationIndex = "/perpetuals/specifications-and-schedules/specification-index.md"
+	consolidatedIndex  = "/consolidated-resources/specification-index.md"
+	holidayClosures    = "/perpetuals/specifications-and-schedules/holiday-closures.md"
+	documentationIndex = "/llms.txt"
+	marketsSection     = "/perpetuals/markets/"
+)
+
+// pageFetches bounds concurrent documentation requests.
+const pageFetches = 8
+
 type MarketSpecification struct {
 	Symbol, DiscoveryBound, ExternalHours, InternalHours, ExternalLink, Underlying string
 }
 
 // Schedules are published as an HTML specification table in Markdown and
-// linked regional documents. The index identifies markets by their venue key.
+// regional documents. The index identifies markets by their venue key.
 type ScheduleDocuments struct {
-	Markets                                                              map[string]MarketSpecification
-	Holidays, USStocks, IndiaStocks, KoreaStocks, KoreaIndex, JapanIndex string
+	Markets  map[string]MarketSpecification
+	Holidays string
+	// Pages holds regional Markdown documents by documentation path without ".md": every page
+	// the documentation index lists under the markets section, and every page a specification
+	// links to.
+	Pages map[string]string
 }
 
 type ScheduleClient struct {
@@ -33,20 +51,67 @@ func NewScheduleClient(base string, client *http.Client) *ScheduleClient {
 	return &ScheduleClient{strings.TrimRight(base, "/"), httpClient(client)}
 }
 
+// Documents fetches the publication. Any failed request fails the snapshot, so callers keep their
+// last complete one.
 func (c *ScheduleClient) Documents(ctx context.Context) (ScheduleDocuments, error) {
-	var docs ScheduleDocuments
-	var index, consolidated string
+	var index, consolidated, holidays, catalog string
+	if err := c.fetch(ctx, map[string]*string{
+		specificationIndex: &index,
+		consolidatedIndex:  &consolidated,
+		holidayClosures:    &holidays,
+		documentationIndex: &catalog,
+	}); err != nil {
+		return ScheduleDocuments{}, err
+	}
+	docs := ScheduleDocuments{Markets: map[string]MarketSpecification{}, Holidays: holidays, Pages: map[string]string{}}
+	// Both published indexes contain listings absent from the other. Prefer the
+	// canonical specification when both editions cover the same market.
+	for _, raw := range []string{consolidated, index} {
+		rows, err := parseIndex(raw)
+		if err != nil {
+			return ScheduleDocuments{}, err
+		}
+		maps.Copy(docs.Markets, rows)
+	}
+	pages := map[string]*string{}
+	add := func(path string) {
+		if _, ok := pages[path+".md"]; !ok {
+			pages[path+".md"] = new(string)
+		}
+	}
+	for _, m := range catalogLink.FindAllStringSubmatch(catalog, -1) {
+		add(m[1])
+	}
+	for _, spec := range docs.Markets {
+		if path, ok := docsPath(spec.ExternalLink); ok {
+			add(path)
+		}
+	}
+	if err := c.fetch(ctx, pages); err != nil {
+		return ScheduleDocuments{}, err
+	}
+	for path, page := range pages {
+		docs.Pages[strings.TrimSuffix(path, ".md")] = *page
+	}
+	return docs, nil
+}
+
+// catalogLink matches a markets page in the documentation index: "- [Korea](/perpetuals/markets/stocks/korea.md)".
+var catalogLink = regexp.MustCompile(`\]\((` + regexp.QuoteMeta(marketsSection) + `[^)\s]+)\.md\)`)
+
+// docsPath returns the documentation path a link names, without its anchor or ".md".
+func docsPath(link string) (string, bool) {
+	link = strings.TrimPrefix(link, DocsURL)
+	path, _, _ := strings.Cut(link, "#")
+	path = strings.TrimSuffix(path, ".md")
+	return path, strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") && len(path) > 1
+}
+
+// fetch reads each documentation path into its destination. Each must be published Markdown.
+func (c *ScheduleClient) fetch(ctx context.Context, paths map[string]*string) error {
 	group, ctx := errgroup.WithContext(ctx)
-	for path, dest := range map[string]*string{
-		"/perpetuals/specifications-and-schedules/specification-index.md": &index,
-		"/consolidated-resources/specification-index.md":                  &consolidated,
-		"/perpetuals/specifications-and-schedules/holiday-closures.md":    &docs.Holidays,
-		"/perpetuals/markets/stocks/us.md":                                &docs.USStocks,
-		"/perpetuals/markets/stocks/india.md":                             &docs.IndiaStocks,
-		"/perpetuals/markets/stocks/korea.md":                             &docs.KoreaStocks,
-		"/perpetuals/markets/equity-indices/korea.md":                     &docs.KoreaIndex,
-		"/perpetuals/markets/equity-indices/japan.md":                     &docs.JapanIndex,
-	} {
+	group.SetLimit(pageFetches)
+	for path, dest := range paths {
 		group.Go(func() error {
 			body, err := get(ctx, c.http, c.base+path)
 			if err != nil {
@@ -60,22 +125,7 @@ func (c *ScheduleClient) Documents(ctx context.Context) (ScheduleDocuments, erro
 			return nil
 		})
 	}
-	if err := group.Wait(); err != nil {
-		return ScheduleDocuments{}, err
-	}
-	docs.Markets = make(map[string]MarketSpecification)
-	// Both published indexes contain listings absent from the other. Prefer the
-	// canonical specification when both editions cover the same market.
-	for _, raw := range []string{consolidated, index} {
-		rows, err := parseIndex(raw)
-		if err != nil {
-			return ScheduleDocuments{}, err
-		}
-		for symbol, spec := range rows {
-			docs.Markets[symbol] = spec
-		}
-	}
-	return docs, nil
+	return group.Wait()
 }
 
 func parseIndex(raw string) (map[string]MarketSpecification, error) {
