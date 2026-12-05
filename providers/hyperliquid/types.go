@@ -115,17 +115,59 @@ type RawExtraAgent struct {
 }
 
 // PerpMeta is the raw perpetual market metadata; universe position is the
-// venue's asset index. No market eligibility is inferred.
+// venue's asset index within the exchange. No market eligibility is inferred.
 type PerpMeta struct {
 	Universe []PerpMarket `json:"universe"`
+	// CollateralToken is the exchange's spot collateral token index, when published.
+	CollateralToken *uint32 `json:"collateralToken"`
 }
 
+// PerpMarket retains missing precision and margin mode as nil rather than defaulting them.
 type PerpMarket struct {
-	Name         string `json:"name"`
-	SizeDecimals int    `json:"szDecimals"`
-	Delisted     bool   `json:"isDelisted"`
-	MaxLeverage  int    `json:"maxLeverage"`
-	OnlyIsolated bool   `json:"onlyIsolated"`
+	Name         string  `json:"name"`
+	SizeDecimals *int    `json:"szDecimals"`
+	Delisted     bool    `json:"isDelisted"`
+	MaxLeverage  int     `json:"maxLeverage"`
+	OnlyIsolated bool    `json:"onlyIsolated"`
+	MarginMode   *string `json:"marginMode"`
+}
+
+// Perp margin modes. The venue omits marginMode for normal markets.
+const (
+	PerpMarginNormal         = "normal"
+	PerpMarginNoCross        = "noCross"
+	PerpMarginStrictIsolated = "strictIsolated"
+)
+
+// PerpAssetCtx is a perp market's live context, aligned by index with PerpMeta.Universe.
+// Decimal text is retained; delisted slots may carry null prices.
+type PerpAssetCtx struct {
+	DayNtlVlm    string  `json:"dayNtlVlm"`
+	Funding      string  `json:"funding"`
+	OpenInterest string  `json:"openInterest"`
+	MarkPx       *string `json:"markPx"`
+	MidPx        *string `json:"midPx"`
+	OraclePx     *string `json:"oraclePx"`
+	PrevDayPx    *string `json:"prevDayPx"`
+}
+
+// PerpCategory is one published [market, label] pair. Market is the full symbol, prefixed with
+// its exchange for builder markets; a null label decodes as empty.
+type PerpCategory struct {
+	Market string
+	Label  string
+}
+
+func (p *PerpCategory) UnmarshalJSON(data []byte) error {
+	var pair []string
+	if err := json.Unmarshal(data, &pair); err != nil {
+		return err
+	}
+	if len(pair) != 2 {
+		return fmt.Errorf("perp category has %d elements, want 2", len(pair))
+	}
+	*p = PerpCategory{Market: pair[0], Label: pair[1]}
+	return nil
 }
 
 // UserRateLimit retains missing counters as nil rather than interpreting them

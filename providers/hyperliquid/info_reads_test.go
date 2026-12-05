@@ -56,7 +56,7 @@ func TestAdditionalInfoReadsReturnFactsWithoutEligibilityPolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, meta.Universe, 2)
 	require.True(t, meta.Universe[0].Delisted)
-	require.Equal(t, 9, meta.Universe[0].SizeDecimals, "SDK does not apply app market eligibility")
+	require.Equal(t, 9, *meta.Universe[0].SizeDecimals, "SDK does not apply app market eligibility")
 	budget, err := client.UserRateLimit(context.Background(), user)
 	require.NoError(t, err)
 	require.Equal(t, int64(10), *budget.Cap)

@@ -158,102 +158,91 @@ func (c *InfoClient) Post(ctx context.Context, payload, out any) (Response, erro
 	return result, nil
 }
 
-func (c *InfoClient) userRequest(ctx context.Context, kind string, user common.Address, out any) error {
-	_, err := c.Post(ctx, map[string]string{"type": kind, "user": strings.ToLower(user.Hex())}, out)
-	if err != nil {
-		return fmt.Errorf("hyperliquid: %s: %w", kind, err)
-	}
-	return nil
-}
-
-func (c *InfoClient) ClearinghouseState(ctx context.Context, user common.Address) (*PerpState, error) {
-	out := new(PerpState)
-	if err := c.userRequest(ctx, "clearinghouseState", user, out); err != nil {
-		return nil, err
+// read sends one typed request and wraps failures with its type.
+func read[T any](ctx context.Context, c *InfoClient, request InfoRequest) (T, error) {
+	var out T
+	if _, err := c.Post(ctx, request, &out); err != nil {
+		return out, fmt.Errorf("hyperliquid: %s: %w", request.Type, err)
 	}
 	return out, nil
+}
+
+func readPtr[T any](ctx context.Context, c *InfoClient, request InfoRequest) (*T, error) {
+	out, err := read[T](ctx, c, request)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ClearinghouseState reads native perp account state.
+func (c *InfoClient) ClearinghouseState(ctx context.Context, user common.Address) (*PerpState, error) {
+	return c.DexClearinghouseState(ctx, user, "")
+}
+
+// DexClearinghouseState reads perp account state on a builder-deployed exchange.
+func (c *InfoClient) DexClearinghouseState(ctx context.Context, user common.Address, dex string) (*PerpState, error) {
+	return readPtr[PerpState](ctx, c, ClearinghouseStateRequest(user, dex))
 }
 
 func (c *InfoClient) SpotClearinghouseState(ctx context.Context, user common.Address) (*SpotState, error) {
-	out := new(SpotState)
-	if err := c.userRequest(ctx, "spotClearinghouseState", user, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return readPtr[SpotState](ctx, c, SpotClearinghouseStateRequest(user))
 }
 
 // SpotClearinghouseStateWithMaintenance reads spot balances and maintenance
 // headroom together, preserving missing balance token indices.
 func (c *InfoClient) SpotClearinghouseStateWithMaintenance(ctx context.Context, user common.Address) (*SpotStateWithMaintenance, error) {
-	out := new(SpotStateWithMaintenance)
-	if err := c.userRequest(ctx, "spotClearinghouseState", user, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return readPtr[SpotStateWithMaintenance](ctx, c, SpotClearinghouseStateRequest(user))
 }
 
 // UserAbstraction reads the venue's account mode verbatim.
 func (c *InfoClient) UserAbstraction(ctx context.Context, user common.Address) (string, error) {
-	var mode string
-	if err := c.userRequest(ctx, "userAbstraction", user, &mode); err != nil {
-		return "", err
-	}
-	return mode, nil
+	return read[string](ctx, c, UserAbstractionRequest(user))
 }
 
 // PreTransferCheck reads the venue's fee and status for a source and recipient.
 func (c *InfoClient) PreTransferCheck(ctx context.Context, source, recipient common.Address) (*TransferCheck, error) {
-	request := map[string]string{"type": "preTransferCheck", "source": strings.ToLower(source.Hex()), "user": strings.ToLower(recipient.Hex())}
-	out := new(TransferCheck)
-	if _, err := c.Post(ctx, request, out); err != nil {
-		return nil, fmt.Errorf("hyperliquid: preTransferCheck: %w", err)
-	}
-	return out, nil
+	return readPtr[TransferCheck](ctx, c, PreTransferCheckRequest(source, recipient))
 }
 
 func (c *InfoClient) ExtraAgents(ctx context.Context, user common.Address) ([]ExtraAgent, error) {
-	var out []ExtraAgent
-	if err := c.userRequest(ctx, "extraAgents", user, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return read[[]ExtraAgent](ctx, c, ExtraAgentsRequest(user))
 }
 
 // RawExtraAgents preserves each address exactly as returned by the venue.
 func (c *InfoClient) RawExtraAgents(ctx context.Context, user common.Address) ([]RawExtraAgent, error) {
-	var out []RawExtraAgent
-	if err := c.userRequest(ctx, "extraAgents", user, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return read[[]RawExtraAgent](ctx, c, ExtraAgentsRequest(user))
 }
 
-// PerpMeta returns venue market metadata without filtering markets.
+// PerpMeta returns native market metadata without filtering markets.
 func (c *InfoClient) PerpMeta(ctx context.Context) (*PerpMeta, error) {
-	out := new(PerpMeta)
-	if _, err := c.Post(ctx, map[string]string{"type": "meta"}, out); err != nil {
-		return nil, fmt.Errorf("hyperliquid: meta: %w", err)
+	return readPtr[PerpMeta](ctx, c, PerpMetaRequest())
+}
+
+// PerpMetaAndAssetCtxs returns an exchange's markets and their index-aligned live contexts,
+// including delisted slots. The empty dex is the native perp exchange.
+func (c *InfoClient) PerpMetaAndAssetCtxs(ctx context.Context, dex string) (*PerpMeta, []PerpAssetCtx, error) {
+	raw, err := read[[]json.RawMessage](ctx, c, PerpMetaAndAssetCtxsRequest(dex))
+	if err != nil {
+		return nil, nil, err
 	}
-	return out, nil
+	return DecodePerpMetaAndAssetCtxs(raw)
+}
+
+// PerpCategories returns the venue's published category for each market, verbatim and in
+// response order. Mapping labels to application categories belongs to callers.
+func (c *InfoClient) PerpCategories(ctx context.Context) ([]PerpCategory, error) {
+	return read[[]PerpCategory](ctx, c, PerpCategoriesRequest())
 }
 
 func (c *InfoClient) UserRateLimit(ctx context.Context, user common.Address) (*UserRateLimit, error) {
-	out := new(UserRateLimit)
-	if err := c.userRequest(ctx, "userRateLimit", user, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return readPtr[UserRateLimit](ctx, c, UserRateLimitRequest(user))
 }
 
 // OrderStatus reads one order by numeric order ID or client order ID string.
 // Absence, expiry and approval policy belong to the consuming application.
 func (c *InfoClient) OrderStatus(ctx context.Context, user common.Address, oid any) (*OrderStatusResponse, error) {
-	out := new(OrderStatusResponse)
-	_, err := c.Post(ctx, map[string]any{"type": "orderStatus", "user": strings.ToLower(user.Hex()), "oid": oid}, out)
-	if err != nil {
-		return nil, fmt.Errorf("hyperliquid: orderStatus: %w", err)
-	}
-	return out, nil
+	return readPtr[OrderStatusResponse](ctx, c, OrderStatusRequest(user, oid))
 }
 
 func (c *InfoClient) NonFundingLedgerUpdates(ctx context.Context, user common.Address, startTime int64) ([]LedgerUpdate, error) {
@@ -264,24 +253,18 @@ func (c *InfoClient) NonFundingLedgerUpdates(ctx context.Context, user common.Ad
 // optional; hashless entries, order and repeated rows remain untouched.
 // Pagination, deduplication and execution-evidence validation belong to callers.
 func (c *InfoClient) NonFundingLedgerUpdatesPage(ctx context.Context, user common.Address, startTime int64, endTime *int64) ([]LedgerUpdate, error) {
-	var out []LedgerUpdate
-	request := struct {
-		Type      string `json:"type"`
-		User      string `json:"user"`
-		StartTime int64  `json:"startTime"`
-		EndTime   *int64 `json:"endTime,omitempty"`
-	}{Type: "userNonFundingLedgerUpdates", User: strings.ToLower(user.Hex()), StartTime: startTime, EndTime: endTime}
-	_, err := c.Post(ctx, request, &out)
-	if err != nil {
-		return nil, fmt.Errorf("hyperliquid: userNonFundingLedgerUpdates: %w", err)
-	}
-	return out, nil
+	return read[[]LedgerUpdate](ctx, c, NonFundingLedgerUpdatesRequest(user, startTime, endTime))
+}
+
+// SpotMeta returns every spot token and market the venue lists.
+func (c *InfoClient) SpotMeta(ctx context.Context) (*SpotMeta, error) {
+	return readPtr[SpotMeta](ctx, c, SpotMetaRequest())
 }
 
 func (c *InfoClient) SpotMetaAndAssetCtxs(ctx context.Context) (*SpotMeta, []SpotAssetCtx, error) {
-	var raw []json.RawMessage
-	if _, err := c.Post(ctx, map[string]string{"type": "spotMetaAndAssetCtxs"}, &raw); err != nil {
-		return nil, nil, fmt.Errorf("hyperliquid: spotMetaAndAssetCtxs: %w", err)
+	raw, err := read[[]json.RawMessage](ctx, c, SpotMetaAndAssetCtxsRequest())
+	if err != nil {
+		return nil, nil, err
 	}
 	return DecodeSpotMetaAndAssetCtxs(raw)
 }
@@ -289,16 +272,26 @@ func (c *InfoClient) SpotMetaAndAssetCtxs(ctx context.Context) (*SpotMeta, []Spo
 // DecodeSpotMetaAndAssetCtxs decodes the two-part provider response without
 // applying pricing, cache or supported-token policy.
 func DecodeSpotMetaAndAssetCtxs(raw []json.RawMessage) (*SpotMeta, []SpotAssetCtx, error) {
+	return decodeMetaAndContexts[SpotMeta, SpotAssetCtx](InfoSpotMetaAndAssetCtxs, raw)
+}
+
+// DecodePerpMetaAndAssetCtxs decodes the two-part provider response without applying market
+// eligibility, precision or pricing policy. Contexts align with the universe by index.
+func DecodePerpMetaAndAssetCtxs(raw []json.RawMessage) (*PerpMeta, []PerpAssetCtx, error) {
+	return decodeMetaAndContexts[PerpMeta, PerpAssetCtx](InfoPerpMetaAndAssetCtxs, raw)
+}
+
+func decodeMetaAndContexts[M, C any](kind string, raw []json.RawMessage) (*M, []C, error) {
 	if len(raw) != 2 {
-		return nil, nil, fmt.Errorf("hyperliquid: spotMetaAndAssetCtxs returned %d elements, want 2", len(raw))
+		return nil, nil, fmt.Errorf("hyperliquid: %s returned %d elements, want 2", kind, len(raw))
 	}
-	var meta SpotMeta
+	var meta M
 	if err := json.Unmarshal(raw[0], &meta); err != nil {
-		return nil, nil, fmt.Errorf("hyperliquid: decoding spot meta: %w", err)
+		return nil, nil, fmt.Errorf("hyperliquid: decoding %s metadata: %w", kind, err)
 	}
-	var contexts []SpotAssetCtx
+	var contexts []C
 	if err := json.Unmarshal(raw[1], &contexts); err != nil {
-		return nil, nil, fmt.Errorf("hyperliquid: decoding spot asset contexts: %w", err)
+		return nil, nil, fmt.Errorf("hyperliquid: decoding %s asset contexts: %w", kind, err)
 	}
 	return &meta, contexts, nil
 }
