@@ -43,7 +43,14 @@ func TestAdditionalInfoReadsReturnFactsWithoutEligibilityPolicy(t *testing.T) {
 			response = `{"isSanctioned":true,"fee":null}`
 		case "orderStatus":
 			require.Equal(t, `"0xclient-id"`, string(request["oid"]))
-			response = `{"status":"order","order":{"status":"futureVenueStatus","order":{"oid":18446744073709551615,"cloid":"0xclient-id","futureField":true}}}`
+			response = `{"status":"order","order":{"status":"futureVenueStatus","order":{"oid":18446744073709551615,"cloid":"0xclient-id","origSz":"1.20","sz":"0.2","isTrigger":false,"reduceOnly":true,"timestamp":100,"futureField":true}}}`
+		case "userFills":
+			require.Len(t, request, 2)
+			response = `[{"oid":19,"tid":7,"px":"30.0","sz":"7.29","time":150}]`
+		case "userFillsByTime":
+			require.Equal(t, "100", string(request["startTime"]))
+			require.Equal(t, "200", string(request["endTime"]))
+			response = `[{"oid":18446744073709551615,"tid":4,"px":"1.234567890123456789","sz":"1.0","time":150}]`
 		default:
 			t.Errorf("unexpected request %q", kind)
 		}
@@ -72,6 +79,17 @@ func TestAdditionalInfoReadsReturnFactsWithoutEligibilityPolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "futureVenueStatus", status.Order.Status)
 	require.Equal(t, uint64(18446744073709551615), status.Order.Order.OrderID)
+	require.Equal(t, "1.20", status.Order.Order.OriginalSize)
+	require.Equal(t, "0.2", status.Order.Order.RemainingSize)
+	require.Equal(t, new(false), status.Order.Order.IsTrigger)
+	require.Equal(t, new(true), status.Order.Order.ReduceOnly)
+	require.EqualValues(t, 100, status.Order.Order.Timestamp)
+	fills, err := client.UserFillsByTime(t.Context(), user, 100, new(int64(200)))
+	require.NoError(t, err)
+	require.Equal(t, []UserFill{{OrderID: 18446744073709551615, TradeID: 4, Price: "1.234567890123456789", Size: "1.0", Time: 150}}, fills)
+	recent, err := client.UserFills(t.Context(), user)
+	require.NoError(t, err)
+	require.Equal(t, []UserFill{{OrderID: 19, TradeID: 7, Price: "30.0", Size: "7.29", Time: 150}}, recent)
 	require.Contains(t, string(status.Raw), `"futureField":true`)
 	marshaled, err := json.Marshal(status)
 	require.NoError(t, err)
@@ -91,7 +109,7 @@ func TestAdditionalInfoReadsReturnFactsWithoutEligibilityPolicy(t *testing.T) {
 	limits, err := state.MaintenanceHeadroom()
 	require.NoError(t, err)
 	require.Equal(t, "1.000000001", limits[0].FloatString(9))
-	require.Equal(t, int32(7), calls.Load())
+	require.Equal(t, int32(9), calls.Load())
 }
 
 func TestDecodeSpotMetaAndAssetCtxsWithoutTransport(t *testing.T) {

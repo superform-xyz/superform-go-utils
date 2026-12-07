@@ -29,6 +29,8 @@ const (
 	InfoExtraAgents                 = "extraAgents"
 	InfoUserRateLimit               = "userRateLimit"
 	InfoOrderStatus                 = "orderStatus"
+	InfoUserFills                   = "userFills"
+	InfoUserFillsByTime             = "userFillsByTime"
 	InfoUserNonFundingLedgerUpdates = "userNonFundingLedgerUpdates"
 	InfoPerpMeta                    = "meta"
 	InfoPerpMetaAndAssetCtxs        = "metaAndAssetCtxs"
@@ -85,6 +87,18 @@ func UserRateLimitRequest(user common.Address) InfoRequest {
 func OrderStatusRequest(user common.Address, oid any) InfoRequest {
 	r := userRequest(InfoOrderStatus, user)
 	r.OID = oid
+	return r
+}
+
+// UserFillsRequest reads the account's most recent unaggregated fills.
+func UserFillsRequest(user common.Address) InfoRequest {
+	return userRequest(InfoUserFills, user)
+}
+
+// UserFillsByTimeRequest reads one page of unaggregated fills in the inclusive time range.
+func UserFillsByTimeRequest(user common.Address, startTime int64, endTime *int64) InfoRequest {
+	r := userRequest(InfoUserFillsByTime, user)
+	r.StartTime, r.EndTime = &startTime, endTime
 	return r
 }
 

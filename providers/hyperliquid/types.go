@@ -251,8 +251,22 @@ const (
 )
 
 type OrderStatusOrder struct {
+	OrderID       uint64 `json:"oid"`
+	Cloid         string `json:"cloid"`
+	OriginalSize  string `json:"origSz,omitempty"`
+	RemainingSize string `json:"sz,omitempty"`
+	IsTrigger     *bool  `json:"isTrigger,omitempty"`
+	ReduceOnly    *bool  `json:"reduceOnly,omitempty"`
+	Timestamp     int64  `json:"timestamp,omitempty"`
+}
+
+// UserFill is an individual execution in a user's unaggregated fill history.
+type UserFill struct {
 	OrderID uint64 `json:"oid"`
-	Cloid   string `json:"cloid"`
+	TradeID uint64 `json:"tid"`
+	Price   string `json:"px"`
+	Size    string `json:"sz"`
+	Time    int64  `json:"time"`
 }
 
 type SpotToken struct {
