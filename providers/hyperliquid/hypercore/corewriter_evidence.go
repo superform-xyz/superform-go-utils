@@ -37,6 +37,10 @@ var (
 		{Type: sharedutils.Uint64Type()},
 		{Type: sharedutils.Uint64Type()},
 	}
+	setAbstractionData = abi.Arguments{
+		{Type: sharedutils.AddressType()},
+		{Type: sharedutils.Uint8Type()},
+	}
 )
 
 // CoreWriterAction is a decoded version-one CoreWriter action.
@@ -86,6 +90,37 @@ type SendAssetAction struct {
 
 // CoreWriterActionID returns the CoreWriter action ID.
 func (SendAssetAction) CoreWriterActionID() uint32 { return ActionSendAsset }
+
+// Account modes accepted by CoreWriter action 16.
+const (
+	AbstractionDisabled        = uint8(1)
+	AbstractionUnifiedAccount  = uint8(2)
+	AbstractionPortfolioMargin = uint8(3)
+)
+
+// SetAbstractionAction is CoreWriter action 16. It sets User's account mode.
+type SetAbstractionAction struct {
+	User common.Address
+	Mode uint8
+}
+
+// CoreWriterActionID returns the CoreWriter action ID.
+func (SetAbstractionAction) CoreWriterActionID() uint32 { return ActionSetAbstraction }
+
+// AccountMode returns the mode as the info API's userAbstraction names it, or
+// "" for a mode the venue does not define.
+func (a SetAbstractionAction) AccountMode() string {
+	switch a.Mode {
+	case AbstractionDisabled:
+		return "disabled"
+	case AbstractionUnifiedAccount:
+		return "unifiedAccount"
+	case AbstractionPortfolioMargin:
+		return "portfolioMargin"
+	default:
+		return ""
+	}
+}
 
 // UnknownCoreWriterAction preserves the action-specific payload of an unknown
 // version-one CoreWriter action.
@@ -157,6 +192,12 @@ func DecodeCoreWriterAction(raw []byte) (CoreWriterAction, error) {
 			Token:          values[4].(uint64),
 			Wei:            values[5].(uint64),
 		}, nil
+	case ActionSetAbstraction:
+		values, err := unpackCanonicalAction(actionID, setAbstractionData, payload)
+		if err != nil {
+			return nil, err
+		}
+		return SetAbstractionAction{User: values[0].(common.Address), Mode: values[1].(uint8)}, nil
 	default:
 		return UnknownCoreWriterAction{ID: actionID, Payload: bytes.Clone(payload)}, nil
 	}

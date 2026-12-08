@@ -20,6 +20,8 @@ const (
 	ActionApproveBuilderFee = uint32(12)
 	// ActionSendAsset is the sendAsset action ID.
 	ActionSendAsset = uint32(13)
+	// ActionSetAbstraction is the set-abstraction (account mode) action ID.
+	ActionSetAbstraction = uint32(16)
 
 	// MaxBuilderFeeRatePerps is the maximum perp builder fee rate.
 	MaxBuilderFeeRatePerps = uint64(100)
@@ -48,6 +50,17 @@ func TokenSystemAddress(tokenIndex uint64) common.Address {
 	}
 	base := new(big.Int).Lsh(big.NewInt(0x20), 152)
 	return common.BigToAddress(base.Add(base, new(big.Int).SetUint64(tokenIndex)))
+}
+
+// IsSystemAddress reports whether address is HYPE's or a spot token's system
+// address. A HyperCore send to one moves the asset to HyperEVM.
+func IsSystemAddress(address common.Address) bool {
+	if address == HypeSystemAddress {
+		return true
+	}
+	// Token system addresses are 0x20 followed by the token index in the low
+	// eight bytes.
+	return address[0] == 0x20 && [11]byte(address[1:12]) == [11]byte{}
 }
 
 // UsdToNtl converts a USD amount to CoreWriter ntl units.
