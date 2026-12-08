@@ -141,7 +141,8 @@ func TestMaxBuilderFeeReadsUnsignedScalar(t *testing.T) {
 			doer := doerFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.raw))}, nil
 			})
-			rate, err := NewPublicInfoClient(doer).MaxBuilderFee(t.Context(), common.Address{1}, common.Address{2})
+			client := newInfoClient("https://gateway.example/info", doer)
+			rate, err := client.MaxBuilderFee(t.Context(), common.Address{1}, common.Address{2})
 			if tc.invalid {
 				var requestErr *RequestError
 				require.ErrorAs(t, err, &requestErr)

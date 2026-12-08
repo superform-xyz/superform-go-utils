@@ -153,11 +153,12 @@ type doerFunc func(*http.Request) (*http.Response, error)
 func (f doerFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestPublicInfoClientUsesMainnetAndPreservesBoundedDiagnostics(t *testing.T) {
-	doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+	client := NewPublicInfoClient()
+	client.httpClient = doerFunc(func(req *http.Request) (*http.Response, error) {
 		require.Equal(t, MainnetInfoURL, req.URL.String())
 		return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(strings.Repeat("e", 600)))}, nil
 	})
-	_, err := NewPublicInfoClient(doer).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+	_, err := client.Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
 	var status *HTTPError
 	require.ErrorAs(t, err, &status)
 	require.Equal(t, strings.Repeat("e", 512), status.Body)
@@ -283,23 +284,27 @@ func TestParseAmount(t *testing.T) {
 
 func TestDedicatedInfoEndpoint(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/key%2Fprefix/info?token=test", r.URL.RequestURI())
+		require.Equal(t, "/key%2Fprefix/custom/?token=test", r.URL.RequestURI())
 		require.Equal(t, http.MethodPost, r.Method)
 		_, err := io.WriteString(w, "[]")
 		require.NoError(t, err)
 	}))
 	defer server.Close()
-	client, err := NewDedicatedInfoClient(" "+server.URL+"/key%2Fprefix/info/?token=test ", server.Client())
+	client, err := NewDedicatedInfoClient(" "+server.URL+"/key%2Fprefix/custom/?token=test ", server.Client())
 	require.NoError(t, err)
 	_, err = client.ExtraAgents(t.Context(), common.Address{})
 	require.NoError(t, err)
-	for _, endpoint := range []string{"", "http://node.example/secret/info", "https:///secret/info",
-		"https://node.example/secret/evm", "https://node.example/secret/info#fragment", "https://node.example/%invalid/info",
-		"https://API.HYPERLIQUID.XYZ.:443/secret/info", "https://api.hyperliquid-testnet.xyz/info",
+	for _, endpoint := range []string{MainnetInfoURL, "https://api.hyperliquid-testnet.xyz/info",
+		"http://localhost:3000", "https://node.example/custom#fragment",
 	} {
 		client, err := NewDedicatedInfoClient(endpoint, nil)
+		require.NoError(t, err)
+		require.Equal(t, endpoint, client.endpoint)
+	}
+	for _, endpoint := range []string{"", "relative/path", "https:///secret/info", "https://node.example/%invalid/info", "ftp://node.example"} {
+		client, err := NewDedicatedInfoClient(endpoint, nil)
 		require.Nil(t, client)
-		require.EqualError(t, err, "hyperliquid info endpoint must be a dedicated HTTPS /info endpoint")
+		require.EqualError(t, err, "hyperliquid info endpoint must be an absolute HTTP or HTTPS URL")
 	}
 }
 

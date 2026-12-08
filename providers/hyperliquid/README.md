@@ -10,11 +10,10 @@ configuration, databases, Redis, logging, metrics or protobuf types.
 
 ## HTTP reads
 
-Use `NewDedicatedInfoClient(endpoint, httpClient, options...)` for a configured
-HTTPS `/info` gateway. It returns an error for an empty URL or a public venue
-host. `DedicatedInfoURL` applies the same validation when reading configuration.
-Use `NewPublicInfoClient(httpClient, options...)` to select public mainnet.
-Both constructors accept an injected HTTP client. A nil client uses a five-second timeout.
+Use `NewPublicInfoClient()` for the built-in public mainnet URL.
+Use `NewDedicatedInfoClient(endpoint, httpClient, options...)` to supply the full
+URL yourself, including a public URL. Pass a nil HTTP client to use the same
+five-second timeout. Both constructors build the same `InfoClient`.
 
 Named methods cover account
 state (native or per builder exchange with `DexClearinghouseState`), spot state,
