@@ -103,19 +103,15 @@ func WithResponseLimit(limit int64) InfoOption {
 	}
 }
 
-// DedicatedInfoURL validates a private HTTPS /info endpoint and normalizes its trailing slash.
+// DedicatedInfoURL returns the configured HTTP(S) endpoint with surrounding whitespace removed.
 // Validation errors omit the input because any part of the URL may carry credentials.
 func DedicatedInfoURL(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err == nil && u.Scheme == "https" && u.Hostname() != "" && u.Fragment == "" && !IsNativeInfoHost(u.Hostname()) {
-		path := strings.TrimSuffix(u.EscapedPath(), "/")
-		if strings.HasSuffix(path, "/info") {
-			u.Path = strings.TrimSuffix(u.Path, "/")
-			u.RawPath = path
-			return u.String(), nil
-		}
+	endpoint := strings.TrimSpace(raw)
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", errors.New("must be an absolute HTTP or HTTPS URL")
 	}
-	return "", errors.New("must be a dedicated HTTPS /info endpoint")
+	return endpoint, nil
 }
 
 // IsNativeInfoHost reports whether a hostname belongs to a public Hyperliquid API.
@@ -124,7 +120,7 @@ func IsNativeInfoHost(hostname string) bool {
 	return host == "api.hyperliquid.xyz" || host == "api.hyperliquid-testnet.xyz"
 }
 
-// NewDedicatedInfoClient requires an explicit dedicated endpoint.
+// NewDedicatedInfoClient uses the caller's endpoint, including a public venue URL.
 func NewDedicatedInfoClient(raw string, client HTTPDoer, opts ...InfoOption) (*InfoClient, error) {
 	endpoint, err := DedicatedInfoURL(raw)
 	if err != nil {
@@ -134,8 +130,8 @@ func NewDedicatedInfoClient(raw string, client HTTPDoer, opts ...InfoOption) (*I
 }
 
 // NewPublicInfoClient selects Hyperliquid's public mainnet /info endpoint.
-func NewPublicInfoClient(client HTTPDoer, opts ...InfoOption) *InfoClient {
-	return newInfoClient(MainnetInfoURL, client, opts...)
+func NewPublicInfoClient() *InfoClient {
+	return newInfoClient(MainnetInfoURL, nil)
 }
 
 func newInfoClient(endpoint string, client HTTPDoer, opts ...InfoOption) *InfoClient {
