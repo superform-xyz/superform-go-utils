@@ -58,7 +58,7 @@ func TestAdditionalInfoReadsReturnFactsWithoutEligibilityPolicy(t *testing.T) {
 		require.NoError(t, err)
 	}))
 	defer server.Close()
-	client := newInfoClient(server.URL, server.Client())
+	client := newInfoClient(server.URL, WithHTTPClient(server.Client()))
 	meta, err := client.PerpMeta(context.Background())
 	require.NoError(t, err)
 	require.Len(t, meta.Universe, 2)
@@ -141,7 +141,7 @@ func TestMaxBuilderFeeReadsUnsignedScalar(t *testing.T) {
 			doer := doerFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.raw))}, nil
 			})
-			client := newInfoClient("https://gateway.example/info", doer)
+			client := newInfoClient("https://gateway.example/info", WithHTTPClient(doer))
 			rate, err := client.MaxBuilderFee(t.Context(), common.Address{1}, common.Address{2})
 			if tc.invalid {
 				var requestErr *RequestError
@@ -189,7 +189,7 @@ func TestLedgerPagePreservesHashlessRepeatedAndUnorderedRows(t *testing.T) {
 				value := int64(200)
 				end = &value
 			}
-			page, err := newInfoClient(server.URL, server.Client()).NonFundingLedgerUpdatesPage(context.Background(), common.Address{}, 123, end)
+			page, err := newInfoClient(server.URL, WithHTTPClient(server.Client())).NonFundingLedgerUpdatesPage(context.Background(), common.Address{}, 123, end)
 			require.NoError(t, err)
 			require.Len(t, page, 501)
 			require.Empty(t, page[0].Hash)
@@ -211,7 +211,7 @@ func TestOrderStatusSendsNumericOrderIDWithoutFloatConversion(t *testing.T) {
 		require.NoError(t, err)
 	}))
 	defer server.Close()
-	status, err := newInfoClient(server.URL, server.Client()).OrderStatus(context.Background(), common.Address{}, uint64(18446744073709551615))
+	status, err := newInfoClient(server.URL, WithHTTPClient(server.Client())).OrderStatus(context.Background(), common.Address{}, uint64(18446744073709551615))
 	require.NoError(t, err)
 	require.Equal(t, "unknownOid", status.Status)
 	require.Nil(t, status.Order)

@@ -10,10 +10,11 @@ configuration, databases, Redis, logging, metrics or protobuf types.
 
 ## HTTP reads
 
-Use `NewPublicInfoClient()` for the built-in public mainnet URL.
-Use `NewDedicatedInfoClient(endpoint, httpClient, options...)` to supply the full
-URL yourself, including a public URL. Pass a nil HTTP client to use the same
-five-second timeout. Both constructors build the same `InfoClient`.
+Use `NewPublicInfoClient()` for the built-in public mainnet URL or
+`NewDedicatedInfoClient(endpoint)` to supply the full URL, including a public URL.
+Both accept the same options. Use `WithHTTPClient(client)` to supply a transport
+and `WithResponseLimit(bytes)` to set the maximum response size.
+The defaults are a five-second timeout and a 4 MiB response limit.
 
 Named methods cover account
 state (native or per builder exchange with `DexClearinghouseState`), spot state,
@@ -129,15 +130,13 @@ Import the provider directly; no Bundler or Persephone package is required:
 ```go
 import (
     "context"
-    "net/http"
-    "time"
 
     "github.com/ethereum/go-ethereum/common"
     hl "github.com/superform-xyz/superform-go-utils/providers/hyperliquid"
 )
 
 func readAccount(ctx context.Context, endpoint string, user common.Address) (*hl.PerpState, error) {
-    client, err := hl.NewDedicatedInfoClient(endpoint, &http.Client{Timeout: 5 * time.Second})
+    client, err := hl.NewDedicatedInfoClient(endpoint)
     if err != nil {
         return nil, err
     }

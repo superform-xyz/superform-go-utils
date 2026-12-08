@@ -94,6 +94,11 @@ type InfoClient struct {
 
 type InfoOption func(*InfoClient)
 
+// WithHTTPClient supplies the transport for info requests. A nil client uses the SDK default.
+func WithHTTPClient(client HTTPDoer) InfoOption {
+	return func(c *InfoClient) { c.httpClient = client }
+}
+
 // WithResponseLimit changes the maximum successful JSON response size.
 func WithResponseLimit(limit int64) InfoOption {
 	return func(c *InfoClient) {
@@ -121,36 +126,39 @@ func IsNativeInfoHost(hostname string) bool {
 }
 
 // NewDedicatedInfoClient uses the caller's endpoint, including a public venue URL.
-func NewDedicatedInfoClient(raw string, client HTTPDoer, opts ...InfoOption) (*InfoClient, error) {
+func NewDedicatedInfoClient(raw string, opts ...InfoOption) (*InfoClient, error) {
 	endpoint, err := DedicatedInfoURL(raw)
 	if err != nil {
 		return nil, fmt.Errorf("hyperliquid info endpoint %w", err)
 	}
-	return newInfoClient(endpoint, client, opts...), nil
+	return newInfoClient(endpoint, opts...), nil
 }
 
 // NewPublicInfoClient selects Hyperliquid's public mainnet /info endpoint.
-func NewPublicInfoClient() *InfoClient {
-	return newInfoClient(MainnetInfoURL, nil)
+func NewPublicInfoClient(opts ...InfoOption) *InfoClient {
+	return newInfoClient(MainnetInfoURL, opts...)
 }
 
-func newInfoClient(endpoint string, client HTTPDoer, opts ...InfoOption) *InfoClient {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
+func newInfoClient(endpoint string, opts ...InfoOption) *InfoClient {
 	// Only these exact public URLs are known to contain no credentials. A
 	// private gateway may use any part of the URL for authentication.
-	private := endpoint != MainnetInfoURL && endpoint != MainnetL1ExplorerURL
-	if httpClient, ok := client.(*http.Client); ok && private {
-		single := *httpClient
-		single.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &single
+	c := &InfoClient{
+		endpoint:      endpoint,
+		responseLimit: 4 << 20,
+		private:       endpoint != MainnetInfoURL && endpoint != MainnetL1ExplorerURL,
 	}
-	c := &InfoClient{endpoint: endpoint, httpClient: client, responseLimit: 4 << 20, private: private}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(c)
 		}
+	}
+	if c.httpClient == nil {
+		c.httpClient = &http.Client{Timeout: 5 * time.Second}
+	}
+	if httpClient, ok := c.httpClient.(*http.Client); ok && c.private {
+		single := *httpClient
+		single.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		c.httpClient = &single
 	}
 	return c
 }

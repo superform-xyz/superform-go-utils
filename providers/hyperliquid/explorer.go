@@ -329,9 +329,8 @@ func NewL1ExplorerClient(endpoint string, client HTTPDoer, opts ...InfoOption) *
 	if endpoint == "" {
 		endpoint = MainnetL1ExplorerURL
 	}
-	return &L1ExplorerClient{
-		transport: newInfoClient(endpoint, client, opts...),
-	}
+	options := append([]InfoOption{WithHTTPClient(client)}, opts...)
+	return &L1ExplorerClient{transport: newInfoClient(endpoint, options...)}
 }
 
 // UserDetails returns recent L1 transactions attributed to user.

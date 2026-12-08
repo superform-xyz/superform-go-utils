@@ -65,7 +65,7 @@ func TestPerpMarketReads(t *testing.T) {
 		require.NoError(t, err)
 	}))
 	defer server.Close()
-	client := newInfoClient(server.URL, server.Client())
+	client := newInfoClient(server.URL, WithHTTPClient(server.Client()))
 
 	meta, contexts, err := client.PerpMetaAndAssetCtxs(context.Background(), "km")
 	require.NoError(t, err)
