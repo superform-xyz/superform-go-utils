@@ -10,11 +10,13 @@ configuration, databases, Redis, logging, metrics or protobuf types.
 
 ## HTTP reads
 
-Construct `NewInfoClient(endpoint, httpClient, options...)` with the caller's
-HTTP client; a nil client uses a five-second timeout. An empty endpoint selects
-the public mainnet info endpoint, so applications requiring explicit
-private gateways can use `NewDedicatedInfoClient` to require a dedicated HTTPS
-`/info` endpoint. `DedicatedInfoURL` applies the same validation when reading config. Named methods cover account
+Use `NewDedicatedInfoClient(endpoint, httpClient, options...)` for a configured
+HTTPS `/info` gateway. It returns an error for an empty URL or a public venue
+host. `DedicatedInfoURL` applies the same validation when reading configuration.
+Use `NewPublicInfoClient(httpClient, options...)` to select public mainnet.
+Both constructors accept an injected HTTP client. A nil client uses a five-second timeout.
+
+Named methods cover account
 state (native or per builder exchange with `DexClearinghouseState`), spot state,
 agents, perp and spot metadata, per-exchange perp markets with live contexts
 (`PerpMetaAndAssetCtxs`), published perp categories (`PerpCategories`), order
@@ -136,7 +138,10 @@ import (
 )
 
 func readAccount(ctx context.Context, endpoint string, user common.Address) (*hl.PerpState, error) {
-    client := hl.NewInfoClient(endpoint, &http.Client{Timeout: 5 * time.Second})
+    client, err := hl.NewDedicatedInfoClient(endpoint, &http.Client{Timeout: 5 * time.Second})
+    if err != nil {
+        return nil, err
+    }
     return client.ClearinghouseState(ctx, user)
 }
 

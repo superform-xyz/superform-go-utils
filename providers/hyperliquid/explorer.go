@@ -330,7 +330,7 @@ func NewL1ExplorerClient(endpoint string, client HTTPDoer, opts ...InfoOption) *
 		endpoint = MainnetL1ExplorerURL
 	}
 	return &L1ExplorerClient{
-		transport: NewInfoClient(endpoint, client, opts...),
+		transport: newInfoClient(endpoint, client, opts...),
 	}
 }
 

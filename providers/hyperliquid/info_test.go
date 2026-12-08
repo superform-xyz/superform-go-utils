@@ -48,7 +48,7 @@ func TestInfoReadsPreserveWireValues(t *testing.T) {
 		require.NoError(t, err)
 	}))
 	defer server.Close()
-	c := NewInfoClient(server.URL, server.Client())
+	c := newInfoClient(server.URL, server.Client())
 	perp, err := c.ClearinghouseState(context.Background(), user)
 	require.NoError(t, err)
 	require.Equal(t, "-2990.763675", perp.MarginSummary.TotalRawUsd)
@@ -88,7 +88,7 @@ func TestSpotMetadataAndContexts(t *testing.T) {
 				require.NoError(t, err)
 			}))
 			defer server.Close()
-			meta, contexts, err := NewInfoClient(server.URL, server.Client()).SpotMetaAndAssetCtxs(context.Background())
+			meta, contexts, err := newInfoClient(server.URL, server.Client()).SpotMetaAndAssetCtxs(context.Background())
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -127,7 +127,7 @@ func TestInfoFailureMetadataAndNoRetries(t *testing.T) {
 			}))
 			defer server.Close()
 			var out map[string]any
-			meta, err := NewInfoClient(server.URL, server.Client(), WithResponseLimit(tc.limit)).Post(context.Background(), map[string]string{"type": "test"}, &out)
+			meta, err := newInfoClient(server.URL, server.Client(), WithResponseLimit(tc.limit)).Post(context.Background(), map[string]string{"type": "test"}, &out)
 			require.Error(t, err)
 			require.True(t, meta.Dispatched)
 			require.Equal(t, tc.status, meta.StatusCode)
@@ -152,16 +152,15 @@ type doerFunc func(*http.Request) (*http.Response, error)
 
 func (f doerFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestPublicInfoEndpointsKeepBoundedHTTPDiagnostics(t *testing.T) {
-	for _, endpoint := range []string{"", MainnetInfoURL, MainnetL1ExplorerURL} {
-		doer := doerFunc(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(strings.Repeat("e", 600)))}, nil
-		})
-		_, err := NewInfoClient(endpoint, doer).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
-		var status *HTTPError
-		require.ErrorAs(t, err, &status)
-		require.Equal(t, strings.Repeat("e", 512), status.Body)
-	}
+func TestPublicInfoClientUsesMainnetAndPreservesBoundedDiagnostics(t *testing.T) {
+	doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, MainnetInfoURL, req.URL.String())
+		return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(strings.Repeat("e", 600)))}, nil
+	})
+	_, err := NewPublicInfoClient(doer).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+	var status *HTTPError
+	require.ErrorAs(t, err, &status)
+	require.Equal(t, strings.Repeat("e", 512), status.Body)
 }
 
 func TestPrivateInfoEndpointErrorsAndRedirects(t *testing.T) {
@@ -183,7 +182,7 @@ func TestPrivateInfoEndpointErrorsAndRedirects(t *testing.T) {
 		want  int
 	}{{"", 502}, {"?redirect", 307}} {
 		endpoint := server.URL + "/" + secret + "/info" + tc.query
-		meta, err := NewInfoClient(endpoint, httpClient).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+		meta, err := newInfoClient(endpoint, httpClient).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
 		require.True(t, meta.Dispatched)
 		require.Equal(t, tc.want, meta.StatusCode)
 		var status *HTTPError
@@ -195,7 +194,7 @@ func TestPrivateInfoEndpointErrorsAndRedirects(t *testing.T) {
 	require.Nil(t, httpClient.CheckRedirect, "the caller's client is also used for other services")
 
 	for _, cause := range []error{errors.New(secret), fmt.Errorf("%s: %w", secret, context.DeadlineExceeded)} {
-		client := NewInfoClient(server.URL+"/"+secret, doerFunc(func(*http.Request) (*http.Response, error) { return nil, cause }))
+		client := newInfoClient(server.URL+"/"+secret, doerFunc(func(*http.Request) (*http.Response, error) { return nil, cause }))
 		_, err := client.Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
 		var requestErr *RequestError
 		require.ErrorAs(t, err, &requestErr)
@@ -203,7 +202,7 @@ func TestPrivateInfoEndpointErrorsAndRedirects(t *testing.T) {
 		require.NotContains(t, err.Error(), secret)
 		require.Equal(t, errors.Is(cause, context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded))
 	}
-	meta, err := NewInfoClient("https://"+secret+"/%zz", nil).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+	meta, err := newInfoClient("https://"+secret+"/%zz", nil).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
 	require.Error(t, err)
 	require.False(t, meta.Dispatched)
 	require.NotContains(t, err.Error(), secret)
@@ -217,7 +216,7 @@ func TestPrivateInfoStatusFromSharedHTTPTransport(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 		client := http_client.NewClientBuilder().SetRetry(0, time.Second).BuildClient()
-		meta, err := NewInfoClient(server.URL+"/"+secret, client).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+		meta, err := newInfoClient(server.URL+"/"+secret, client).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
 		require.True(t, meta.Dispatched)
 		require.Equal(t, status, meta.StatusCode)
 		require.ErrorContains(t, err, fmt.Sprintf("status %d", status))
@@ -228,7 +227,7 @@ func TestPrivateInfoStatusFromSharedHTTPTransport(t *testing.T) {
 
 func TestInfoDispatchBoundaryAndCancellation(t *testing.T) {
 	var calls int
-	c := NewInfoClient("http://example.invalid", doerFunc(func(r *http.Request) (*http.Response, error) {
+	c := newInfoClient("http://example.invalid", doerFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
 		return nil, r.Context().Err()
 	}))
@@ -239,7 +238,7 @@ func TestInfoDispatchBoundaryAndCancellation(t *testing.T) {
 	var requestErr *RequestError
 	require.ErrorAs(t, err, &requestErr)
 	require.Equal(t, ErrorEncode, requestErr.Kind)
-	meta, err = NewInfoClient("://invalid", c.httpClient).Post(context.Background(), struct{}{}, &out)
+	meta, err = newInfoClient("://invalid", c.httpClient).Post(context.Background(), struct{}{}, &out)
 	require.Error(t, err)
 	require.False(t, meta.Dispatched)
 	require.ErrorAs(t, err, &requestErr)
@@ -298,7 +297,8 @@ func TestDedicatedInfoEndpoint(t *testing.T) {
 		"https://node.example/secret/evm", "https://node.example/secret/info#fragment", "https://node.example/%invalid/info",
 		"https://API.HYPERLIQUID.XYZ.:443/secret/info", "https://api.hyperliquid-testnet.xyz/info",
 	} {
-		_, err := NewDedicatedInfoClient(endpoint, nil)
+		client, err := NewDedicatedInfoClient(endpoint, nil)
+		require.Nil(t, client)
 		require.EqualError(t, err, "hyperliquid info endpoint must be a dedicated HTTPS /info endpoint")
 	}
 }
