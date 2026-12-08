@@ -130,13 +130,15 @@ func NewDedicatedInfoClient(raw string, client HTTPDoer, opts ...InfoOption) (*I
 	if err != nil {
 		return nil, fmt.Errorf("hyperliquid info endpoint %w", err)
 	}
-	return NewInfoClient(endpoint, client, opts...), nil
+	return newInfoClient(endpoint, client, opts...), nil
 }
 
-func NewInfoClient(endpoint string, client HTTPDoer, opts ...InfoOption) *InfoClient {
-	if endpoint == "" {
-		endpoint = MainnetInfoURL
-	}
+// NewPublicInfoClient selects Hyperliquid's public mainnet /info endpoint.
+func NewPublicInfoClient(client HTTPDoer, opts ...InfoOption) *InfoClient {
+	return newInfoClient(MainnetInfoURL, client, opts...)
+}
+
+func newInfoClient(endpoint string, client HTTPDoer, opts ...InfoOption) *InfoClient {
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
