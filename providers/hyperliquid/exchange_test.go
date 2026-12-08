@@ -16,6 +16,14 @@ import (
 
 type exchangeRoundTripper func(*http.Request) (*http.Response, error)
 
+func TestOrderResponsePreservesImmediateFillDecimals(t *testing.T) {
+	var response ExchangeOrderResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"type":"order","data":{"statuses":[{"filled":{"oid":1401,"totalSz":"0.0200","avgPx":"1891.412345678901234567"}},{"resting":{"oid":1402}}]}}`), &response))
+	require.Equal(t, "0.0200", response.Data.Statuses[0].Filled.TotalSize)
+	require.Equal(t, "1891.412345678901234567", response.Data.Statuses[0].Filled.AveragePrice)
+	require.Empty(t, response.Data.Statuses[1].Resting.TotalSize)
+}
+
 func (f exchangeRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestEnvelopeCodecPreservesProtocolFieldsWithoutAdmissionPolicy(t *testing.T) {

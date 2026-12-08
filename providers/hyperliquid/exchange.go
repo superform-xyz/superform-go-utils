@@ -54,6 +54,9 @@ type ExchangeResponse struct {
 type ExchangeOrderReference struct {
 	OrderID uint64 `json:"oid"`
 	Cloid   string `json:"cloid"`
+	// Filled placement replies report the actual size and average price.
+	TotalSize    string `json:"totalSz,omitempty"`
+	AveragePrice string `json:"avgPx,omitempty"`
 }
 
 type ExchangeOrderStatus struct {

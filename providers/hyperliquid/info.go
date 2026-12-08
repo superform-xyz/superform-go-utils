@@ -245,6 +245,16 @@ func (c *InfoClient) OrderStatus(ctx context.Context, user common.Address, oid a
 	return readPtr[OrderStatusResponse](ctx, c, OrderStatusRequest(user, oid))
 }
 
+// UserFills returns the account's most recent unaggregated fills.
+func (c *InfoClient) UserFills(ctx context.Context, user common.Address) ([]UserFill, error) {
+	return read[[]UserFill](ctx, c, UserFillsRequest(user))
+}
+
+// UserFillsByTime reads one raw page. Completeness and fill aggregation belong to the caller.
+func (c *InfoClient) UserFillsByTime(ctx context.Context, user common.Address, startTime int64, endTime *int64) ([]UserFill, error) {
+	return read[[]UserFill](ctx, c, UserFillsByTimeRequest(user, startTime, endTime))
+}
+
 func (c *InfoClient) NonFundingLedgerUpdates(ctx context.Context, user common.Address, startTime int64) ([]LedgerUpdate, error) {
 	return c.NonFundingLedgerUpdatesPage(ctx, user, startTime, nil)
 }
