@@ -64,7 +64,8 @@ No wire type decides account eligibility, spot prices, capital flows or PnL.
 
 `NonFundingLedgerUpdatesPage` returns one page, with an optional end time. It
 does not sort, deduplicate, require hashes or infer completeness from a fixed
-page size. Raw rows and deltas retain their original JSON, including unknown
+page size; `NonFundingLedgerPageSize` (2000, measured on mainnet) is the most
+rows the venue returns per page, oldest first. Raw rows and deltas retain their original JSON, including unknown
 fields. `DecodeLedgerDelta` provides typed variants with exact `Decimal`
 values, while the existing flat wire view retains its string fields. Callers
 choose their own evidence validation, pagination and checkpoint rules; a
@@ -90,7 +91,16 @@ block identity and log provenance and returns any valid evidence alongside
 errors from other occurrences. A queued CoreWriter action alone does not
 establish its HyperCore application outcome.
 
-`TokenSystemAddress` includes HYPE's special system address. The ntl helpers
+Each CoreWriter action appears twice in the L1 Explorer: an enqueue record in
+the L1 block of its EVM block, then the applied record about half a second
+later. Only the applied record carries an error, and its hash is the one a
+ledger entry reports. An action from an account that does not yet exist on
+HyperCore leaves no record. `MatchesL1Action` compares a decoded action with an
+explorer record (both records match); the caller decides which evidence proves
+an outcome.
+
+`TokenSystemAddress` includes HYPE's special system address; `IsSystemAddress`
+recognizes any of them, so a send to one is a transfer to HyperEVM. The ntl helpers
 convert exact six-decimal USD values; `CoreWeiToAmount` scales token units
 without assigning the token a USD price. Supported-token lists, enrollment
 limits and funding thresholds belong to applications.

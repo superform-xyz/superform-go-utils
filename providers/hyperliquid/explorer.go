@@ -68,6 +68,22 @@ type L1SendAssetAction struct {
 // L1ActionType returns the explorer action discriminator.
 func (a L1SendAssetAction) L1ActionType() string { return a.Type }
 
+// L1UserSetAbstractionAction is an account mode change. CoreWriter action 16
+// produces it with signature chain ID "0x0" and nonce 0; a user-signed change
+// has the same type. Abstraction is the venue's short code, such as "u" for
+// unifiedAccount or "i" for disabled.
+type L1UserSetAbstractionAction struct {
+	Type             string         `json:"type"`
+	SignatureChainID string         `json:"signatureChainId"`
+	HyperliquidChain string         `json:"hyperliquidChain"`
+	User             common.Address `json:"user"`
+	Abstraction      string         `json:"abstraction"`
+	Nonce            uint64         `json:"nonce"`
+}
+
+// L1ActionType returns the explorer action discriminator.
+func (a L1UserSetAbstractionAction) L1ActionType() string { return a.Type }
+
 // UnknownL1Action preserves an explorer action not known by this package.
 type UnknownL1Action struct {
 	Type string
@@ -82,11 +98,17 @@ const (
 	l1ActionApproveAgent      = "approveAgent"
 	l1ActionApproveBuilderFee = "SystemApproveBuilderFeeAction"
 	l1ActionSendAsset         = "SystemSendAssetAction"
+	l1ActionSetAbstraction    = "userSetAbstraction"
 )
 
 // L1Transaction is a typed L1 transaction returned by userDetails or
-// txDetails. A non-nil Error proves rejection; some delayed actions also emit
-// a nil-error enqueue record before their applied outcome.
+// txDetails. A non-nil Error proves rejection.
+//
+// On mainnet (December 2026) every CoreWriter action produced two records:
+// an enqueue record in the L1 block of its EVM block, then the applied record
+// about half a second later. Only the applied record carries an error, and its
+// hash is the one a ledger entry reports. An action from an account that does
+// not exist on HyperCore produces no record.
 type L1Transaction struct {
 	Time   int64
 	User   common.Address
@@ -191,6 +213,11 @@ func decodeL1Action(data json.RawMessage) (L1Action, error) {
 			return nil, err
 		}
 		target = new(L1SendAssetAction)
+	case l1ActionSetAbstraction:
+		if err := requireNonNullJSONObjectFields(data, "signatureChainId", "user", "abstraction", "nonce"); err != nil {
+			return nil, err
+		}
+		target = new(L1UserSetAbstractionAction)
 	default:
 		return UnknownL1Action{Type: discriminator.Type, Raw: bytes.Clone(data)}, nil
 	}

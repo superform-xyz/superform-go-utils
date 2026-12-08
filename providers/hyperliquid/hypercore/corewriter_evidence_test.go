@@ -118,6 +118,8 @@ func TestDecodeCoreWriterActionRejectsMalformedPayloads(t *testing.T) {
 		{name: "unknown version", raw: []byte{2, 0, 0, 7}, want: "unsupported"},
 		{name: "short supported payload", raw: append([]byte{1, 0, 0, 7}, valid[:31]...), want: "decoding CoreWriter action 7"},
 		{name: "noncanonical supported payload", raw: append(append([]byte{1, 0, 0, 7}, valid...), make([]byte, 32)...), want: "not canonical"},
+		// The account mode is a uint8; any higher byte in its word is rejected.
+		{name: "set abstraction mode overflow", raw: append([]byte{1, 0, 0, 16}, append(make([]byte, 62), 1, 2)...), want: "improperly encoded uint8"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

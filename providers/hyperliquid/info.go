@@ -344,6 +344,11 @@ func (c *InfoClient) NonFundingLedgerUpdates(ctx context.Context, user common.Ad
 	return c.NonFundingLedgerUpdatesPage(ctx, user, startTime, nil)
 }
 
+// NonFundingLedgerPageSize is the most rows one userNonFundingLedgerUpdates
+// response returns, oldest first from startTime. Measured on mainnet in
+// December 2026; the info docs' generic 500-row limit does not apply.
+const NonFundingLedgerPageSize = 2000
+
 // NonFundingLedgerUpdatesPage reads exactly one raw provider page. endTime is
 // optional; hashless entries, order and repeated rows remain untouched.
 // Pagination, deduplication and execution-evidence validation belong to callers.

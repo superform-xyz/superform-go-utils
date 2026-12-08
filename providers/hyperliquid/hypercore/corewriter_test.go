@@ -22,6 +22,25 @@ func TestTokenSystemAddress(t *testing.T) {
 		TokenSystemAddress(268))
 }
 
+func TestIsSystemAddress(t *testing.T) {
+	for _, address := range []common.Address{
+		HypeSystemAddress,
+		TokenSystemAddress(0),
+		TokenSystemAddress(268),
+		TokenSystemAddress(1 << 40),
+	} {
+		require.True(t, IsSystemAddress(address), address.Hex())
+	}
+	for _, address := range []common.Address{
+		{},
+		common.HexToAddress("0x2100000000000000000000000000000000000000"),
+		common.HexToAddress("0x2000000000000000000000010000000000000000"),
+		common.HexToAddress("0x9f0075be9bbc4fd69e957117ccbd601c0b3aa284"),
+	} {
+		require.False(t, IsSystemAddress(address), address.Hex())
+	}
+}
+
 func TestUsdToNtl(t *testing.T) {
 	ntl, err := UsdToNtl(big.NewRat(255, 10))
 	require.NoError(t, err)
