@@ -13,11 +13,12 @@ configuration, databases, Redis, logging, metrics or protobuf types.
 Construct `NewInfoClient(endpoint, httpClient, options...)` with the caller's
 HTTP client; a nil client uses a five-second timeout. An empty endpoint selects
 the public mainnet info endpoint, so applications requiring explicit
-configuration must validate it in their adapter. Named methods cover account
+private gateways can use `NewDedicatedInfoClient` to require a dedicated HTTPS
+`/info` endpoint. `DedicatedInfoURL` applies the same validation when reading config. Named methods cover account
 state (native or per builder exchange with `DexClearinghouseState`), spot state,
 agents, perp and spot metadata, per-exchange perp markets with live contexts
 (`PerpMetaAndAssetCtxs`), published perp categories (`PerpCategories`), order
-status, user request allowance and raw non-funding ledger pages. `UserAbstraction` reads the account
+status, user request allowance, builder fee approval (`MaxBuilderFee`), and raw non-funding ledger pages. `UserAbstraction` reads the account
 mode, `PreTransferCheck` reads a route’s transfer fee and sanctions status, and
 `SpotClearinghouseStateWithMaintenance` reads indexed balances and per-token
 maintenance headroom in a single response.
@@ -46,11 +47,17 @@ the transport's `Do` was invoked, `StatusCode` records an HTTP response, and
 `RequestError.Kind`, `HTTPError` and `ErrRateLimited` let adapters preserve their
 own instrumentation and retry decisions. Successful JSON responses default to
 a 4 MiB limit, configurable with `WithResponseLimit`; error bodies are limited
-to 512 bytes. Signed exchange writes use the separate `ExchangeClient` and
+to 512 bytes on the public mainnet endpoints. Custom endpoints omit upstream
+error bodies and transport details that may contain credentials. When passed an
+`*http.Client`, the SDK copies it and disables redirects for custom endpoints.
+Other injected `HTTPDoer` implementations must also disable redirects.
+Signed exchange writes use the separate `ExchangeClient` and
 retain their own durable dispatch lifecycle.
 
 Wire decimal strings are retained without floating-point conversion.
 `ParseAmount` optionally converts decimal text to an exact `big.Rat`.
+`IndexSpotMarketContexts(contexts).Lookup(pair.Name)` matches each listed market
+to its unique context and reports missing or duplicate identities.
 No wire type decides account eligibility, spot prices, capital flows or PnL.
 
 `NonFundingLedgerUpdatesPage` returns one page, with an optional end time. It

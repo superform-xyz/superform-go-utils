@@ -13,6 +13,7 @@ import (
 type InfoRequest struct {
 	Type      string  `json:"type"`
 	User      string  `json:"user,omitempty"`
+	Builder   string  `json:"builder,omitempty"`
 	Source    string  `json:"source,omitempty"`
 	Dex       *string `json:"dex,omitempty"`
 	OID       any     `json:"oid,omitempty"`
@@ -28,6 +29,7 @@ const (
 	InfoPreTransferCheck            = "preTransferCheck"
 	InfoExtraAgents                 = "extraAgents"
 	InfoUserRateLimit               = "userRateLimit"
+	InfoMaxBuilderFee               = "maxBuilderFee"
 	InfoOrderStatus                 = "orderStatus"
 	InfoUserFills                   = "userFills"
 	InfoUserFillsByTime             = "userFillsByTime"
@@ -80,6 +82,13 @@ func ExtraAgentsRequest(user common.Address) InfoRequest {
 // UserRateLimitRequest reads the address's cumulative request allowance. Response: UserRateLimit.
 func UserRateLimitRequest(user common.Address) InfoRequest {
 	return userRequest(InfoUserRateLimit, user)
+}
+
+// MaxBuilderFeeRequest reads the maximum fee the user has approved for builder.
+func MaxBuilderFeeRequest(user, builder common.Address) InfoRequest {
+	r := userRequest(InfoMaxBuilderFee, user)
+	r.Builder = wireAddress(builder)
+	return r
 }
 
 // OrderStatusRequest reads one order by numeric order ID or client order ID string.

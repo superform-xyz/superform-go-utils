@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/superform-xyz/superform-go-utils/pkg/http_client"
 )
 
 const MainnetInfoURL = "https://api.hyperliquid.xyz/info"
@@ -35,17 +37,22 @@ func NormalizeAddress(address string) (string, error) {
 }
 
 // HTTPDoer lets callers inject their transport, timeout, and instrumentation.
+// Custom implementations must send a single attempt without following redirects.
 type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
-// HTTPError describes a non-success status. Body is bounded to 512 bytes.
+// HTTPError describes a non-success status. Public info endpoints may include
+// up to 512 bytes of provider detail. Custom endpoints omit the body.
 type HTTPError struct {
 	StatusCode int
 	Body       string
 }
 
 func (e *HTTPError) Error() string {
+	if e.Body == "" {
+		return fmt.Sprintf("hyperliquid: unexpected status %d", e.StatusCode)
+	}
 	return fmt.Sprintf("hyperliquid: unexpected status %d: %s", e.StatusCode, e.Body)
 }
 
@@ -82,6 +89,7 @@ type InfoClient struct {
 	endpoint      string
 	httpClient    HTTPDoer
 	responseLimit int64
+	private       bool
 }
 
 type InfoOption func(*InfoClient)
@@ -95,6 +103,36 @@ func WithResponseLimit(limit int64) InfoOption {
 	}
 }
 
+// DedicatedInfoURL validates a private HTTPS /info endpoint and normalizes its trailing slash.
+// Validation errors omit the input because any part of the URL may carry credentials.
+func DedicatedInfoURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err == nil && u.Scheme == "https" && u.Hostname() != "" && u.Fragment == "" && !IsNativeInfoHost(u.Hostname()) {
+		path := strings.TrimSuffix(u.EscapedPath(), "/")
+		if strings.HasSuffix(path, "/info") {
+			u.Path = strings.TrimSuffix(u.Path, "/")
+			u.RawPath = path
+			return u.String(), nil
+		}
+	}
+	return "", errors.New("must be a dedicated HTTPS /info endpoint")
+}
+
+// IsNativeInfoHost reports whether a hostname belongs to a public Hyperliquid API.
+func IsNativeInfoHost(hostname string) bool {
+	host := strings.ToLower(strings.TrimSuffix(hostname, "."))
+	return host == "api.hyperliquid.xyz" || host == "api.hyperliquid-testnet.xyz"
+}
+
+// NewDedicatedInfoClient requires an explicit dedicated endpoint.
+func NewDedicatedInfoClient(raw string, client HTTPDoer, opts ...InfoOption) (*InfoClient, error) {
+	endpoint, err := DedicatedInfoURL(raw)
+	if err != nil {
+		return nil, fmt.Errorf("hyperliquid info endpoint %w", err)
+	}
+	return NewInfoClient(endpoint, client, opts...), nil
+}
+
 func NewInfoClient(endpoint string, client HTTPDoer, opts ...InfoOption) *InfoClient {
 	if endpoint == "" {
 		endpoint = MainnetInfoURL
@@ -102,7 +140,15 @@ func NewInfoClient(endpoint string, client HTTPDoer, opts ...InfoOption) *InfoCl
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
-	c := &InfoClient{endpoint: endpoint, httpClient: client, responseLimit: 4 << 20}
+	// Only these exact public URLs are known to contain no credentials. A
+	// private gateway may use any part of the URL for authentication.
+	private := endpoint != MainnetInfoURL && endpoint != MainnetL1ExplorerURL
+	if httpClient, ok := client.(*http.Client); ok && private {
+		single := *httpClient
+		single.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &single
+	}
+	c := &InfoClient{endpoint: endpoint, httpClient: client, responseLimit: 4 << 20, private: private}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(c)
@@ -111,26 +157,51 @@ func NewInfoClient(endpoint string, client HTTPDoer, opts ...InfoOption) *InfoCl
 	return c
 }
 
+// Private gateways and custom transports can echo full URLs or bare credentials
+// in failures. Keep the request phase and cancellation semantics across the boundary.
+func (c *InfoClient) failure(kind ErrorKind, phase string, cause error) error {
+	if c.private {
+		switch {
+		case errors.Is(cause, context.DeadlineExceeded):
+			cause = context.DeadlineExceeded
+		case errors.Is(cause, context.Canceled):
+			cause = context.Canceled
+		default:
+			return &RequestError{Kind: kind, Err: errors.New(phase)}
+		}
+	}
+	return &RequestError{Kind: kind, Err: fmt.Errorf("%s: %w", phase, cause)}
+}
+
 // Post sends one info request and decodes exactly one bounded JSON response.
 // Budget reservation, pacing, source selection and fallback belong to callers.
 func (c *InfoClient) Post(ctx context.Context, payload, out any) (Response, error) {
 	var result Response
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return result, &RequestError{Kind: ErrorEncode, Err: fmt.Errorf("hyperliquid: request encoding failed: %w", err)}
-	}
 	if c == nil || c.httpClient == nil {
 		return result, &RequestError{Kind: ErrorRequest, Err: errors.New("hyperliquid: info client is not configured")}
 	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return result, c.failure(ErrorEncode, "hyperliquid: request encoding failed", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return result, &RequestError{Kind: ErrorRequest, Err: fmt.Errorf("hyperliquid: request construction failed: %w", err)}
+		return result, c.failure(ErrorRequest, "hyperliquid: request construction failed", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	result.Dispatched = true
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return result, &RequestError{Kind: ErrorTransport, Err: fmt.Errorf("hyperliquid: info request: %w", err)}
+		// The shared HTTP transport returns non-2xx statuses as errors. Keep
+		// their status and discard the attached body for private gateways.
+		if status, _, ok := http_client.ResponseStatus(err); ok && c.private {
+			result.StatusCode = status
+			if status == http.StatusTooManyRequests {
+				return result, fmt.Errorf("%w: status %d", ErrRateLimited, status)
+			}
+			return result, &HTTPError{StatusCode: status}
+		}
+		return result, c.failure(ErrorTransport, "hyperliquid: info request failed", err)
 	}
 	defer resp.Body.Close()
 	result.StatusCode = resp.StatusCode
@@ -139,6 +210,9 @@ func (c *InfoClient) Post(ctx context.Context, payload, out any) (Response, erro
 		return result, ErrRateLimited
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if c.private {
+			return result, &HTTPError{StatusCode: resp.StatusCode}
+		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
 		if readErr != nil {
 			return result, &HTTPError{StatusCode: resp.StatusCode}
@@ -147,13 +221,13 @@ func (c *InfoClient) Post(ctx context.Context, payload, out any) (Response, erro
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.responseLimit+1))
 	if err != nil {
-		return result, &RequestError{Kind: ErrorDecode, Err: fmt.Errorf("hyperliquid: reading info response: %w", err)}
+		return result, c.failure(ErrorDecode, "hyperliquid: reading info response", err)
 	}
 	if int64(len(raw)) > c.responseLimit {
 		return result, &RequestError{Kind: ErrorDecode, Err: fmt.Errorf("hyperliquid: response exceeds %d bytes", c.responseLimit)}
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return result, &RequestError{Kind: ErrorDecode, Err: fmt.Errorf("hyperliquid: response decoding failed: %w", err)}
+		return result, c.failure(ErrorDecode, "hyperliquid: response decoding failed", err)
 	}
 	return result, nil
 }
@@ -237,6 +311,11 @@ func (c *InfoClient) PerpCategories(ctx context.Context) ([]PerpCategory, error)
 
 func (c *InfoClient) UserRateLimit(ctx context.Context, user common.Address) (*UserRateLimit, error) {
 	return readPtr[UserRateLimit](ctx, c, UserRateLimitRequest(user))
+}
+
+// MaxBuilderFee reads the account's approved fee for builder in tenths of a basis point.
+func (c *InfoClient) MaxBuilderFee(ctx context.Context, user, builder common.Address) (MaxBuilderFeeRate, error) {
+	return read[MaxBuilderFeeRate](ctx, c, MaxBuilderFeeRequest(user, builder))
 }
 
 // OrderStatus reads one order by numeric order ID or client order ID string.

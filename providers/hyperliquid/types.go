@@ -170,6 +170,19 @@ func (p *PerpCategory) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MaxBuilderFeeRate is the approved rate in tenths of a basis point. Zero is a
+// valid venue answer. A missing approval observation cannot establish that rate.
+type MaxBuilderFeeRate uint64
+
+func (r *MaxBuilderFeeRate) UnmarshalJSON(raw []byte) error {
+	var rate *uint64
+	if err := json.Unmarshal(raw, &rate); err != nil || rate == nil {
+		return fmt.Errorf("hyperliquid: maxBuilderFee requires an unsigned integer")
+	}
+	*r = MaxBuilderFeeRate(*rate)
+	return nil
+}
+
 // UserRateLimit retains missing counters as nil rather than interpreting them
 // as an available request allowance.
 type UserRateLimit struct {
@@ -298,6 +311,37 @@ type SpotAssetCtx struct {
 	MarkPx    *string `json:"markPx"`
 	MidPx     *string `json:"midPx"`
 	PrevDayPx *string `json:"prevDayPx"`
+}
+
+// SpotMarketContexts indexes the context rows by their venue market identity.
+type SpotMarketContexts map[string]*SpotAssetCtx
+
+func IndexSpotMarketContexts(contexts []SpotAssetCtx) SpotMarketContexts {
+	byMarket := make(SpotMarketContexts, len(contexts))
+	for i := range contexts {
+		coin := contexts[i].Coin
+		if coin == "" {
+			continue
+		}
+		if _, exists := byMarket[coin]; exists {
+			byMarket[coin] = nil
+			continue
+		}
+		byMarket[coin] = &contexts[i]
+	}
+	return byMarket
+}
+
+// Lookup matches a spot pair's Name to exactly one context's Coin.
+func (c SpotMarketContexts) Lookup(market string) (*SpotAssetCtx, error) {
+	ctx, ok := c[market]
+	if !ok {
+		return nil, fmt.Errorf("market %s has no spot context", market)
+	}
+	if ctx == nil {
+		return nil, fmt.Errorf("market %s has duplicate spot contexts", market)
+	}
+	return ctx, nil
 }
 
 // LedgerDelta is the provider's union wire payload. Interpreting its effect on
