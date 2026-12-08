@@ -126,6 +126,34 @@ func TestDecodeSpotMetaAndAssetCtxsWithoutTransport(t *testing.T) {
 	require.ErrorContains(t, err, "returned 1 elements, want 2")
 }
 
+func TestMaxBuilderFeeReadsUnsignedScalar(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		want    MaxBuilderFeeRate
+		invalid bool
+	}{
+		{raw: "0"}, {raw: "100", want: 100},
+		{raw: "null", invalid: true}, {raw: "-1", invalid: true},
+		{raw: `"100"`, invalid: true}, {raw: "1.5", invalid: true},
+		{raw: "18446744073709551616", invalid: true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			doer := doerFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.raw))}, nil
+			})
+			rate, err := NewInfoClient("", doer).MaxBuilderFee(t.Context(), common.Address{1}, common.Address{2})
+			if tc.invalid {
+				var requestErr *RequestError
+				require.ErrorAs(t, err, &requestErr)
+				require.Equal(t, ErrorDecode, requestErr.Kind)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, rate)
+		})
+	}
+}
+
 func TestUserRateLimitRetainsMissingCounters(t *testing.T) {
 	var limit UserRateLimit
 	require.NoError(t, json.Unmarshal([]byte(`{"cumVlm":""}`), &limit))

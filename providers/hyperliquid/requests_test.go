@@ -25,6 +25,7 @@ func TestInfoRequestWireShapes(t *testing.T) {
 		`{"type":"preTransferCheck",` + u + `,"source":"0x000000000000000000000000000000000000beef"}`: PreTransferCheckRequest(source, user),
 		`{"type":"extraAgents",` + u + `}`:                                                            ExtraAgentsRequest(user),
 		`{"type":"userRateLimit",` + u + `}`:                                                          UserRateLimitRequest(user),
+		`{"type":"maxBuilderFee",` + u + `,"builder":"0x000000000000000000000000000000000000beef"}`:   MaxBuilderFeeRequest(user, source),
 		`{"type":"orderStatus",` + u + `,"oid":"0xc1"}`:                                               OrderStatusRequest(user, "0xc1"),
 		`{"type":"orderStatus",` + u + `,"oid":0}`:                                                    OrderStatusRequest(user, uint64(0)),
 		`{"type":"userNonFundingLedgerUpdates",` + u + `,"startTime":0}`:                              NonFundingLedgerUpdatesRequest(user, 0, nil),

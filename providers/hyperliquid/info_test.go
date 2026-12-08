@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -11,9 +12,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	"github.com/superform-xyz/superform-go-utils/pkg/http_client"
 )
 
 // These captures exercise wire text and open-position fields rather than
@@ -135,7 +138,7 @@ func TestInfoFailureMetadataAndNoRetries(t *testing.T) {
 			} else if tc.status == 503 {
 				var httpErr *HTTPError
 				require.ErrorAs(t, err, &httpErr)
-				require.Len(t, httpErr.Body, 512)
+				require.Empty(t, httpErr.Body)
 			} else {
 				var requestErr *RequestError
 				require.ErrorAs(t, err, &requestErr)
@@ -148,6 +151,80 @@ func TestInfoFailureMetadataAndNoRetries(t *testing.T) {
 type doerFunc func(*http.Request) (*http.Response, error)
 
 func (f doerFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPublicInfoEndpointsKeepBoundedHTTPDiagnostics(t *testing.T) {
+	for _, endpoint := range []string{"", MainnetInfoURL, MainnetL1ExplorerURL} {
+		doer := doerFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(strings.Repeat("e", 600)))}, nil
+		})
+		_, err := NewInfoClient(endpoint, doer).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+		var status *HTTPError
+		require.ErrorAs(t, err, &status)
+		require.Equal(t, strings.Repeat("e", 512), status.Body)
+	}
+}
+
+func TestPrivateInfoEndpointErrorsAndRedirects(t *testing.T) {
+	const secret = "private-path-token"
+	var redirected atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Add(1) }))
+	t.Cleanup(target.Close)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("redirect") {
+			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+			return
+		}
+		http.Error(w, r.URL.String()+" "+secret, http.StatusBadGateway)
+	}))
+	t.Cleanup(server.Close)
+	httpClient := server.Client()
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{{"", 502}, {"?redirect", 307}} {
+		endpoint := server.URL + "/" + secret + "/info" + tc.query
+		meta, err := NewInfoClient(endpoint, httpClient).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+		require.True(t, meta.Dispatched)
+		require.Equal(t, tc.want, meta.StatusCode)
+		var status *HTTPError
+		require.ErrorAs(t, err, &status)
+		require.Empty(t, status.Body)
+		require.NotContains(t, err.Error(), secret)
+	}
+	require.Zero(t, redirected.Load())
+	require.Nil(t, httpClient.CheckRedirect, "the caller's client is also used for other services")
+
+	for _, cause := range []error{errors.New(secret), fmt.Errorf("%s: %w", secret, context.DeadlineExceeded)} {
+		client := NewInfoClient(server.URL+"/"+secret, doerFunc(func(*http.Request) (*http.Response, error) { return nil, cause }))
+		_, err := client.Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+		var requestErr *RequestError
+		require.ErrorAs(t, err, &requestErr)
+		require.Equal(t, ErrorTransport, requestErr.Kind)
+		require.NotContains(t, err.Error(), secret)
+		require.Equal(t, errors.Is(cause, context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded))
+	}
+	meta, err := NewInfoClient("https://"+secret+"/%zz", nil).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+	require.Error(t, err)
+	require.False(t, meta.Dispatched)
+	require.NotContains(t, err.Error(), secret)
+}
+
+func TestPrivateInfoStatusFromSharedHTTPTransport(t *testing.T) {
+	const secret = "private-gateway-token"
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, r.URL.Path, status)
+		}))
+		t.Cleanup(server.Close)
+		client := http_client.NewClientBuilder().SetRetry(0, time.Second).BuildClient()
+		meta, err := NewInfoClient(server.URL+"/"+secret, client).Post(t.Context(), SpotMetaRequest(), new(SpotMeta))
+		require.True(t, meta.Dispatched)
+		require.Equal(t, status, meta.StatusCode)
+		require.ErrorContains(t, err, fmt.Sprintf("status %d", status))
+		require.NotContains(t, err.Error(), secret)
+		require.Equal(t, status == http.StatusTooManyRequests, errors.Is(err, ErrRateLimited))
+	}
+}
 
 func TestInfoDispatchBoundaryAndCancellation(t *testing.T) {
 	var calls int
