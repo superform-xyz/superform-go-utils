@@ -281,3 +281,38 @@ func TestParseAmount(t *testing.T) {
 		require.Error(t, err, text)
 	}
 }
+
+func TestDedicatedInfoEndpoint(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/key%2Fprefix/info?token=test", r.URL.RequestURI())
+		require.Equal(t, http.MethodPost, r.Method)
+		_, err := io.WriteString(w, "[]")
+		require.NoError(t, err)
+	}))
+	defer server.Close()
+	client, err := NewDedicatedInfoClient(" "+server.URL+"/key%2Fprefix/info/?token=test ", server.Client())
+	require.NoError(t, err)
+	_, err = client.ExtraAgents(t.Context(), common.Address{})
+	require.NoError(t, err)
+	for _, endpoint := range []string{"", "http://node.example/secret/info", "https:///secret/info",
+		"https://node.example/secret/evm", "https://node.example/secret/info#fragment", "https://node.example/%invalid/info",
+		"https://API.HYPERLIQUID.XYZ.:443/secret/info", "https://api.hyperliquid-testnet.xyz/info",
+	} {
+		_, err := NewDedicatedInfoClient(endpoint, nil)
+		require.EqualError(t, err, "hyperliquid info endpoint must be a dedicated HTTPS /info endpoint")
+	}
+}
+
+func TestSpotMarketContextIdentity(t *testing.T) {
+	rows := []SpotAssetCtx{{Coin: "@9"}, {Coin: "HYPE/USDC"}, {Coin: ""}, {Coin: "@9"}, {Coin: "@9"}}
+	markets := IndexSpotMarketContexts(rows)
+	unique, err := markets.Lookup("HYPE/USDC")
+	require.NoError(t, err)
+	require.Same(t, &rows[1], unique)
+	_, err = markets.Lookup("@9")
+	require.ErrorContains(t, err, "duplicate")
+	for _, name := range []string{"@1", ""} {
+		_, err := markets.Lookup(name)
+		require.ErrorContains(t, err, "no spot context")
+	}
+}
