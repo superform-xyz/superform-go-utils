@@ -105,20 +105,3 @@ func WriteJSON(w io.Writer, v any) error {
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
 }
-
-// Public field values Bundler emits today. Producers reject others; consumers
-// accept unknown values so that additive Bundler changes never poison them.
-var (
-	transactionStatuses    = set("pending", "completed", "error")
-	transactionActions     = set("unknown", "migrate", "deposit", "withdraw", "stake", "unstake", "claim", "swap", "send")
-	protocolActionStatuses = set("submitted", "confirmed", "failed")
-	hypercoreActionKinds   = set("deposit", "usd_class_transfer", "api_wallet_approval", "builder_fee_approval", "asset_send", "unknown", "set_abstraction")
-)
-
-func set(values ...string) map[string]struct{} {
-	m := make(map[string]struct{}, len(values))
-	for _, v := range values {
-		m[v] = struct{}{}
-	}
-	return m
-}

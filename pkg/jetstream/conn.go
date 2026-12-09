@@ -40,12 +40,9 @@ func Connect(cfg Config, name string, opts ...nats.Option) (*Conn, error) {
 	if err != nil || u.Scheme != "tls" || u.Hostname() == "" || u.User != nil {
 		return nil, fmt.Errorf("%s requires a tls:// endpoint without embedded credentials", name)
 	}
-	if _, err := nkeys.ParseDecoratedJWT([]byte(cfg.Credentials)); err != nil {
-		return nil, fmt.Errorf("invalid %s credentials", name)
-	}
 	key, err := nkeys.ParseDecoratedNKey([]byte(cfg.Credentials))
 	if err != nil {
-		return nil, fmt.Errorf("invalid %s signing credentials", name)
+		return nil, fmt.Errorf("invalid %s credentials", name)
 	}
 	key.Wipe()
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -90,9 +87,6 @@ func dial(address, name string, opts ...nats.Option) (*Conn, error) {
 
 // Close drains pending publishes and subscriptions, then closes.
 func (c *Conn) Close() error {
-	if c == nil || c.nc == nil {
-		return nil
-	}
 	if err := c.nc.Drain(); err != nil {
 		return fmt.Errorf("drain JetStream connection: %w", err)
 	}

@@ -5,23 +5,25 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	natsjs "github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
+	"github.com/superform-xyz/superform-go-utils/pkg/jetstream"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden snapshot fixtures")
 
 const (
-	intentID = "0x1111111111111111111111111111111111111111111111111111111111111111"
-	account  = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
-	usdcBase = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-	usdcArb  = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+	intentID    = "0x1111111111111111111111111111111111111111111111111111111111111111"
+	sourceHash  = "0x2222222222222222222222222222222222222222222222222222222222222222"
+	userAddress = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+	usdcBase    = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+	usdcArb     = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
 )
-
-func ptr[T any](v T) *T { return &v }
 
 func fees(bridge float64) *FeeBreakdown {
 	return &FeeBreakdown{
@@ -36,7 +38,7 @@ func fees(bridge float64) *FeeBreakdown {
 func userOp() Execution {
 	return Execution{
 		Kind: ExecutionKindUserOp, IntentID: intentID, ExecutionID: "8453:userop-1", ChainID: 8453,
-		TransactionHash: "0x2222222222222222222222222222222222222222222222222222222222222222",
+		TransactionHash: sourceHash,
 		Sender:          "0x3333333333333333333333333333333333333333",
 	}
 }
@@ -69,7 +71,7 @@ func fixtures() map[string]*TransactionSnapshot {
 			TransactionID: intentID, Revision: 3, CreatedAt: created,
 			Transaction: Transaction{
 				Actions:           []string{"deposit"},
-				ChainTransactions: []ChainTransaction{{ChainID: 8453, ExecutionType: "user_op", Hash: ptr("0x2222222222222222222222222222222222222222222222222222222222222222"), Status: "completed"}},
+				ChainTransactions: []ChainTransaction{{ChainID: 8453, ExecutionType: "user_op", Hash: new(sourceHash), Status: "completed"}},
 				Destinations: []TokenEntry{{Address: "0xe9F5F3Df4d8E4Fbb1a0d1e8ED3e0A6c3cFa1A0b1", Amount: "990000000000000000",
 					AmountUsd: 1.01, ChainID: 8453, Name: "Superform USDC", Price: 1.02, Symbol: "svUSDC", Type: "token"}},
 				EstimatedRecoveredBalances: []TokenEntry{},
@@ -78,7 +80,7 @@ func fixtures() map[string]*TransactionSnapshot {
 				Status:                     "completed",
 				Timestamp:                  uint64(created.Unix()),
 				TransactionID:              intentID,
-				UserAddress:                "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+				UserAddress:                userAddress,
 			},
 			Submission: submission(),
 			Executions: []Execution{userOp()},
@@ -88,7 +90,7 @@ func fixtures() map[string]*TransactionSnapshot {
 			Transaction: Transaction{
 				Actions: []string{"deposit"},
 				ChainTransactions: []ChainTransaction{
-					{ChainID: 8453, ExecutionType: "user_op", Hash: ptr("0x2222222222222222222222222222222222222222222222222222222222222222"), Status: "completed"},
+					{ChainID: 8453, ExecutionType: "user_op", Hash: new(sourceHash), Status: "completed"},
 					{ChainID: 42161, ExecutionType: "destination_execution", Hash: nil, Status: "pending"},
 				},
 				Destinations:               []TokenEntry{{Address: usdcArb, Amount: "998000", ChainID: 42161, Type: "token"}},
@@ -99,7 +101,7 @@ func fixtures() map[string]*TransactionSnapshot {
 				Status:                     "pending",
 				Timestamp:                  uint64(created.Unix()),
 				TransactionID:              intentID,
-				UserAddress:                "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+				UserAddress:                userAddress,
 			},
 			Submission: submission(),
 			Executions: sortedExecutions(userOp(), destination()),
@@ -108,14 +110,14 @@ func fixtures() map[string]*TransactionSnapshot {
 			TransactionID: intentID, Revision: 2, CreatedAt: created,
 			Transaction: Transaction{
 				Actions:                    []string{"send"},
-				ChainTransactions:          []ChainTransaction{{ChainID: 999, ExecutionType: "user_op", Hash: ptr("0x2222222222222222222222222222222222222222222222222222222222222222"), Status: "completed"}},
+				ChainTransactions:          []ChainTransaction{{ChainID: 999, ExecutionType: "user_op", Hash: new(sourceHash), Status: "completed"}},
 				Destinations:               []TokenEntry{},
 				EstimatedRecoveredBalances: []TokenEntry{},
 				FeeBreakdown:               fees(0),
 				ProtocolActions: []ProtocolAction{
-					{ChainID: 999, EvmLogIndex: 4, EvmTransactionHash: "0x2222222222222222222222222222222222222222222222222222222222222222",
+					{ChainID: 999, EvmLogIndex: 4, EvmTransactionHash: sourceHash,
 						ExecutionID: "999:userop-1", HookID: "hook-1", ID: "action-1", OccurrenceID: "0", Status: "confirmed",
-						Hypercore: &HypercoreProtocolAction{Account: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", CorewriterActionID: 7, Kind: "usd_class_transfer",
+						Hypercore: &HypercoreProtocolAction{Account: userAddress, CorewriterActionID: 7, Kind: "usd_class_transfer",
 							TransactionHash: "0x5555555555555555555555555555555555555555555555555555555555555555"}},
 					{ChainID: 999, ID: "action-2", HookID: "hook-2", OccurrenceID: "1", Status: "submitted",
 						Hypercore: &HypercoreProtocolAction{Kind: "builder_fee_approval"}},
@@ -124,7 +126,7 @@ func fixtures() map[string]*TransactionSnapshot {
 				Status:        "pending",
 				Timestamp:     uint64(created.Unix()),
 				TransactionID: intentID,
-				UserAddress:   "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+				UserAddress:   userAddress,
 			},
 			Executions: []Execution{},
 		},
@@ -148,11 +150,7 @@ func fixtures() map[string]*TransactionSnapshot {
 }
 
 func sortedExecutions(executions ...Execution) []Execution {
-	for i := 1; i < len(executions); i++ {
-		for j := i; j > 0 && executions[j].ObservationID() < executions[j-1].ObservationID(); j-- {
-			executions[j], executions[j-1] = executions[j-1], executions[j]
-		}
-	}
+	slices.SortFunc(executions, func(a, b Execution) int { return strings.Compare(a.ObservationID(), b.ObservationID()) })
 	return executions
 }
 
@@ -252,7 +250,7 @@ func TestUnmarshalChecksIdentityOnly(t *testing.T) {
 	require.NoError(t, err, "unknown enum values and fields are tolerated")
 	require.Equal(t, "queued", snapshot.Transaction.Status)
 
-	_, err = Unmarshal(SubjectPrefix+"0x2222222222222222222222222222222222222222222222222222222222222222", payload)
+	_, err = Unmarshal(SubjectPrefix+sourceHash, payload)
 	require.ErrorContains(t, err, "subject")
 	_, err = Unmarshal(Subject(intentID), []byte(strings.Replace(string(payload), `"revision":2`, `"revision":0`, 1)))
 	require.ErrorContains(t, err, "revision")
@@ -266,4 +264,16 @@ func TestSubjectAndMessageIDAreLowercase(t *testing.T) {
 	upper := "0x" + strings.Repeat("AB", 32)
 	require.Equal(t, "bundler.transactions.v1.0x"+strings.Repeat("ab", 32), Subject(upper))
 	require.Equal(t, "0x"+strings.Repeat("ab", 32)+":12", MessageID(upper, 12))
+}
+
+func TestTransactionsStreamContract(t *testing.T) {
+	provisioned := natsjs.StreamConfig{
+		Name: StreamName, Subjects: []string{SubjectFilter},
+		Storage: natsjs.FileStorage, Retention: natsjs.LimitsPolicy, Discard: natsjs.DiscardNew,
+		Replicas: 3, MaxBytes: 5 << 30, MaxMsgSize: 1 << 20, MaxMsgsPerSubject: 1, Duplicates: 10 * time.Minute,
+	}
+	require.NoError(t, jetstream.ValidateStream(provisioned, TransactionsStream))
+	provisioned.MaxAge = 30 * 24 * time.Hour
+	require.ErrorIs(t, jetstream.ValidateStream(provisioned, TransactionsStream), jetstream.ErrContractMismatch,
+		"snapshots must not expire: a new consumer rebuilds from the stream")
 }

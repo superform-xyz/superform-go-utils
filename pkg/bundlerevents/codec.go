@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -83,12 +84,21 @@ func validateEnvelope(s *TransactionSnapshot) error {
 	return nil
 }
 
+// Public field values Bundler emits today. Producers reject others; consumers
+// accept unknown values so that additive Bundler changes never poison them.
+var (
+	transactionStatuses    = []string{"pending", "completed", "error"}
+	transactionActions     = []string{"unknown", "migrate", "deposit", "withdraw", "stake", "unstake", "claim", "swap", "send"}
+	protocolActionStatuses = []string{"submitted", "confirmed", "failed"}
+	hypercoreActionKinds   = []string{"deposit", "usd_class_transfer", "api_wallet_approval", "builder_fee_approval", "asset_send", "unknown", "set_abstraction"}
+)
+
 func validatePublic(t *Transaction) error {
-	if _, ok := transactionStatuses[t.Status]; !ok {
+	if !slices.Contains(transactionStatuses, t.Status) {
 		return fmt.Errorf("unknown transaction status %q", t.Status)
 	}
 	for _, action := range t.Actions {
-		if _, ok := transactionActions[action]; !ok {
+		if !slices.Contains(transactionActions, action) {
 			return fmt.Errorf("unknown transaction action %q", action)
 		}
 	}
@@ -96,11 +106,11 @@ func validatePublic(t *Transaction) error {
 		return errors.New("fee breakdown is required")
 	}
 	for _, action := range t.ProtocolActions {
-		if _, ok := protocolActionStatuses[action.Status]; !ok {
+		if !slices.Contains(protocolActionStatuses, action.Status) {
 			return fmt.Errorf("unknown protocol action status %q", action.Status)
 		}
 		if h := action.Hypercore; h != nil {
-			if _, ok := hypercoreActionKinds[h.Kind]; !ok {
+			if !slices.Contains(hypercoreActionKinds, h.Kind) {
 				return fmt.Errorf("unknown HyperCore action kind %q", h.Kind)
 			}
 		}
@@ -159,15 +169,7 @@ func nonZeroHex(value string, size int) bool {
 
 // lowerHex requires an exactly sized, lowercase 0x hex string.
 func lowerHex(value string, size int) bool {
-	if len(value) != 2+size*2 || !strings.HasPrefix(value, "0x") {
-		return false
-	}
-	for _, c := range value[2:] {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return len(value) == 2+size*2 && strings.HasPrefix(value, "0x") && strings.Trim(value[2:], "0123456789abcdef") == ""
 }
 
 // identity requires 1-256 printable ASCII characters without spaces.
@@ -184,13 +186,5 @@ func identity(value string) bool {
 }
 
 func digits(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, c := range value {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
+	return value != "" && strings.Trim(value, "0123456789") == ""
 }

@@ -3,6 +3,8 @@ package jetstream
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -53,7 +55,7 @@ func createStream(t *testing.T, conn *Conn, maxBytes int64) natsjs.Stream {
 func createConsumer(t *testing.T, stream natsjs.Stream, maxDeliver int) ConsumerContract {
 	t.Helper()
 	contract := ConsumerContract{
-		Stream: testStream, Durable: testDurable, FilterSubject: testFilter, AckWait: 30 * time.Second,
+		Durable: testDurable, FilterSubject: testFilter, AckWait: 30 * time.Second,
 		MaxDeliver: maxDeliver, MaxAckPending: 16, MaxRequestBatch: 10,
 	}
 	_, err := stream.CreateOrUpdateConsumer(t.Context(), natsjs.ConsumerConfig{
@@ -136,18 +138,18 @@ func TestValidateStream(t *testing.T) {
 
 func TestValidateConsumer(t *testing.T) {
 	want := ConsumerContract{
-		Stream: testStream, Durable: testDurable, FilterSubject: testFilter, AckWait: 30 * time.Second,
+		Durable: testDurable, FilterSubject: testFilter, AckWait: 30 * time.Second,
 		MaxDeliver: -1, MaxAckPending: 128, MaxRequestBatch: 100,
 	}
 	valid := natsjs.ConsumerConfig{
 		Durable: testDurable, AckPolicy: natsjs.AckExplicitPolicy, DeliverPolicy: natsjs.DeliverAllPolicy,
 		FilterSubject: testFilter, AckWait: 30 * time.Second, MaxDeliver: -1, MaxAckPending: 64, MaxRequestBatch: 100,
 	}
-	require.NoError(t, ValidateConsumer(valid, want))
+	require.NoError(t, validateConsumer(valid, want))
 
 	filters := valid
 	filters.FilterSubject, filters.FilterSubjects = "", []string{testFilter}
-	require.NoError(t, ValidateConsumer(filters, want))
+	require.NoError(t, validateConsumer(filters, want))
 
 	for name, mutate := range map[string]func(*natsjs.ConsumerConfig){
 		"durable":            func(c *natsjs.ConsumerConfig) { c.Durable = "other" },
@@ -165,7 +167,7 @@ func TestValidateConsumer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := valid
 			mutate(&cfg)
-			require.ErrorIs(t, ValidateConsumer(cfg, want), ErrContractMismatch)
+			require.ErrorIs(t, validateConsumer(cfg, want), ErrContractMismatch)
 		})
 	}
 }
@@ -258,11 +260,7 @@ func (h *recordingHandler) Quarantine(_ context.Context, msg Message, reason str
 func (h *recordingHandler) snapshot() ([]Message, map[uint64]string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	quarantined := make(map[uint64]string, len(h.quarantined))
-	for k, v := range h.quarantined {
-		quarantined[k] = v
-	}
-	return append([]Message(nil), h.deliveries...), quarantined
+	return slices.Clone(h.deliveries), maps.Clone(h.quarantined)
 }
 
 func consume(t *testing.T, conn *Conn, consumer ConsumerContract, h Handler) {

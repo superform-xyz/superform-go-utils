@@ -17,12 +17,8 @@ var (
 	ErrMessageNotFound = errors.New("jetstream message not found")
 )
 
-type publishOptions struct {
-	lastSubjectSeq *uint64
-}
-
 // PublishOption adjusts a single publish.
-type PublishOption func(*publishOptions)
+type PublishOption struct{ opt natsjs.PublishOpt }
 
 // ExpectLastSubjectSequence makes the broker reject the publish with
 // ErrWrongLastSequence unless seq is the stream sequence of the subject's
@@ -36,23 +32,19 @@ type PublishOption func(*publishOptions)
 // acknowledges the duplicate. Callers handle both by comparing LastMessage's
 // MsgID with their own after ErrWrongLastSequence.
 func ExpectLastSubjectSequence(seq uint64) PublishOption {
-	return func(o *publishOptions) { o.lastSubjectSeq = &seq }
+	return PublishOption{natsjs.WithExpectLastSequencePerSubject(seq)}
 }
 
 // Publish stores payload on subject in stream exactly once per msgID within
 // the stream's duplicate window and returns its stream sequence. A duplicate
 // returns the sequence of the original message.
 func (c *Conn) Publish(ctx context.Context, stream, subject, msgID string, payload []byte, opts ...PublishOption) (uint64, error) {
-	if subject == "" || msgID == "" || len(payload) == 0 {
-		return 0, errors.New("publish needs a subject, a message ID and a payload")
-	}
-	var o publishOptions
-	for _, opt := range opts {
-		opt(&o)
+	if stream == "" || subject == "" || msgID == "" || len(payload) == 0 {
+		return 0, errors.New("publish needs a stream, a subject, a message ID and a payload")
 	}
 	jsOpts := []natsjs.PublishOpt{natsjs.WithMsgID(msgID), natsjs.WithExpectStream(stream)}
-	if o.lastSubjectSeq != nil {
-		jsOpts = append(jsOpts, natsjs.WithExpectLastSequencePerSubject(*o.lastSubjectSeq))
+	for _, o := range opts {
+		jsOpts = append(jsOpts, o.opt)
 	}
 	ack, err := c.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Data: payload}, jsOpts...)
 	if err != nil {
@@ -63,9 +55,6 @@ func (c *Conn) Publish(ctx context.Context, stream, subject, msgID string, paylo
 			return 0, fmt.Errorf("publish %s to %s: %w", msgID, subject, ErrWrongLastSequence)
 		}
 		return 0, fmt.Errorf("publish %s to %s: %w", msgID, subject, err)
-	}
-	if ack.Stream != stream {
-		return 0, fmt.Errorf("publish %s landed in stream %s, want %s", msgID, ack.Stream, stream)
 	}
 	return ack.Sequence, nil
 }

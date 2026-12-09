@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	natsjs "github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog/log"
 )
@@ -106,7 +105,7 @@ func (c *Conn) Consume(ctx context.Context, stream StreamContract, consumer Cons
 	if err != nil {
 		return err
 	}
-	jsConsumer, err := c.CheckConsumer(ctx, consumer)
+	jsConsumer, err := checkConsumer(ctx, jsStream, consumer)
 	if err != nil {
 		return err
 	}
@@ -118,9 +117,7 @@ func (c *Conn) Consume(ctx context.Context, stream StreamContract, consumer Cons
 		batch = min(batch, consumer.MaxRequestBatch)
 	}
 	if opts.Sample != nil {
-		sampleCtx, stop := context.WithCancel(ctx)
-		defer stop()
-		go sample(sampleCtx, jsStream, jsConsumer, opts.Sample)
+		go sample(ctx, jsStream, jsConsumer, opts.Sample)
 	}
 	loop := consumeLoop{consumer: consumer, handler: h, opts: opts}
 	backoff := time.Second
@@ -155,8 +152,7 @@ func (l consumeLoop) pull(ctx context.Context, consumer natsjs.Consumer, batch i
 	for msg := range msgs.Messages() {
 		l.deliver(ctx, msg)
 	}
-	if err := msgs.Error(); err != nil && !errors.Is(err, natsjs.ErrNoMessages) &&
-		!errors.Is(err, nats.ErrTimeout) && !errors.Is(err, context.DeadlineExceeded) {
+	if err := msgs.Error(); err != nil {
 		return fmt.Errorf("fetch batch: %w", err)
 	}
 	return nil
@@ -207,6 +203,8 @@ func (l consumeLoop) apply(ctx context.Context, msg Message, outcome Outcome, fi
 			}
 			// The broker never redelivers after the final delivery, so a nak
 			// would lose the message. Hold it until the quarantine lands.
+			// Shutdown still ends the hold and loses it: a consumer that must
+			// keep every message uses an unlimited MaxDeliver.
 			if err := l.holdUntilQuarantined(ctx, msg, outcome.Reason); err != nil {
 				return err
 			}

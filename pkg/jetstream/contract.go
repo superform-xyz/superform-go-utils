@@ -33,7 +33,6 @@ type StreamContract struct {
 // devops-infra. Consumers always deliver from the start of the stream with
 // explicit acks, no server-side backoff and no inactivity expiry.
 type ConsumerContract struct {
-	Stream        string
 	Durable       string
 	FilterSubject string
 	AckWait       time.Duration
@@ -59,15 +58,15 @@ func ValidateStream(cfg natsjs.StreamConfig, want StreamContract) error {
 	return nil
 }
 
-// ValidateConsumer reports whether cfg matches want.
-func ValidateConsumer(cfg natsjs.ConsumerConfig, want ConsumerContract) error {
+// validateConsumer reports whether cfg matches want.
+func validateConsumer(cfg natsjs.ConsumerConfig, want ConsumerContract) error {
 	filterOK := cfg.FilterSubject == want.FilterSubject ||
 		(cfg.FilterSubject == "" && slices.Equal(cfg.FilterSubjects, []string{want.FilterSubject}))
 	if cfg.Durable != want.Durable || cfg.AckPolicy != natsjs.AckExplicitPolicy || !filterOK ||
 		cfg.DeliverPolicy != natsjs.DeliverAllPolicy || cfg.AckWait != want.AckWait ||
 		cfg.MaxDeliver != want.MaxDeliver || cfg.MaxAckPending < 1 || cfg.MaxAckPending > want.MaxAckPending ||
 		len(cfg.BackOff) != 0 || cfg.InactiveThreshold != 0 || cfg.MaxRequestBatch != want.MaxRequestBatch {
-		return fmt.Errorf("%w: consumer %s/%s", ErrContractMismatch, want.Stream, want.Durable)
+		return fmt.Errorf("%w: consumer %s", ErrContractMismatch, want.Durable)
 	}
 	return nil
 }
@@ -84,13 +83,13 @@ func (c *Conn) CheckStream(ctx context.Context, want StreamContract) (natsjs.Str
 	return stream, nil
 }
 
-// CheckConsumer loads the durable consumer without creating it and validates it.
-func (c *Conn) CheckConsumer(ctx context.Context, want ConsumerContract) (natsjs.Consumer, error) {
-	consumer, err := c.js.Consumer(ctx, want.Stream, want.Durable)
+// checkConsumer loads the stream's durable consumer without creating it and validates it.
+func checkConsumer(ctx context.Context, stream natsjs.Stream, want ConsumerContract) (natsjs.Consumer, error) {
+	consumer, err := stream.Consumer(ctx, want.Durable)
 	if err != nil {
-		return nil, fmt.Errorf("load consumer %s/%s: %w", want.Stream, want.Durable, err)
+		return nil, fmt.Errorf("load consumer %s: %w", want.Durable, err)
 	}
-	if err := ValidateConsumer(consumer.CachedInfo().Config, want); err != nil {
+	if err := validateConsumer(consumer.CachedInfo().Config, want); err != nil {
 		return nil, err
 	}
 	return consumer, nil
