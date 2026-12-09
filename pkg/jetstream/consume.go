@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	natsjs "github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog/log"
 )
@@ -97,9 +98,15 @@ const (
 	maxHoldDelay   = 10 * time.Second
 )
 
+// errFinalDeliveryLost means the broker will not deliver a message again and
+// it could not be quarantined.
+var errFinalDeliveryLost = errors.New("final delivery lost before quarantine")
+
 // Consume validates the stream and consumer contracts, then pulls and handles
-// messages until ctx is done. It returns an error only when a contract cannot
-// be loaded or does not match; broker interruptions are retried with backoff.
+// messages until ctx is done. Shutdown waits for a held final delivery (see
+// apply). It returns an error when a contract cannot be loaded or does not
+// match, or when a final delivery is lost; broker interruptions are retried
+// with backoff.
 func (c *Conn) Consume(ctx context.Context, stream StreamContract, consumer ConsumerContract, h Handler, opts ConsumeOptions) error {
 	jsStream, err := c.CheckStream(ctx, stream)
 	if err != nil {
@@ -123,6 +130,9 @@ func (c *Conn) Consume(ctx context.Context, stream StreamContract, consumer Cons
 	backoff := time.Second
 	for ctx.Err() == nil {
 		if err := loop.pull(ctx, jsConsumer, batch); err != nil {
+			if errors.Is(err, errFinalDeliveryLost) {
+				return err
+			}
 			if ctx.Err() != nil {
 				break
 			}
@@ -150,7 +160,9 @@ func (l consumeLoop) pull(ctx context.Context, consumer natsjs.Consumer, batch i
 		return fmt.Errorf("fetch: %w", err)
 	}
 	for msg := range msgs.Messages() {
-		l.deliver(ctx, msg)
+		if err := l.deliver(ctx, msg); err != nil {
+			return err
+		}
 	}
 	if err := msgs.Error(); err != nil {
 		return fmt.Errorf("fetch batch: %w", err)
@@ -159,12 +171,13 @@ func (l consumeLoop) pull(ctx context.Context, consumer natsjs.Consumer, batch i
 }
 
 // deliver applies the handler's outcome. Failures to ack or nak are logged:
-// the broker redelivers the message after AckWait.
-func (l consumeLoop) deliver(ctx context.Context, raw natsjs.Msg) {
+// the broker redelivers the message after AckWait. Only a lost final
+// delivery is returned.
+func (l consumeLoop) deliver(ctx context.Context, raw natsjs.Msg) error {
 	meta, err := raw.Metadata()
 	if err != nil {
 		log.Warn().Err(err).Str("consumer", l.consumer.Durable).Msg("jetstream delivery without metadata")
-		return
+		return nil
 	}
 	msg := Message{Subject: raw.Subject(), Data: raw.Data(), Sequence: meta.Sequence.Stream, Delivered: meta.NumDelivered, msg: raw}
 	outcome := l.handle(ctx, msg)
@@ -173,12 +186,16 @@ func (l consumeLoop) deliver(ctx context.Context, raw natsjs.Msg) {
 		outcome = Poisoned("retries exhausted: " + outcome.Reason)
 	}
 	if err := l.apply(ctx, msg, outcome, final); err != nil {
+		if errors.Is(err, errFinalDeliveryLost) {
+			return fmt.Errorf("consumer %s stream sequence %d: %w", l.consumer.Durable, msg.Sequence, err)
+		}
 		log.Warn().Err(err).Str("consumer", l.consumer.Durable).Uint64("stream_sequence", msg.Sequence).Msg("jetstream outcome not applied")
-		return
+		return nil
 	}
 	if l.opts.Observe != nil {
 		l.opts.Observe(msg, outcome)
 	}
+	return nil
 }
 
 func (l consumeLoop) handle(ctx context.Context, msg Message) (outcome Outcome) {
@@ -203,8 +220,6 @@ func (l consumeLoop) apply(ctx context.Context, msg Message, outcome Outcome, fi
 			}
 			// The broker never redelivers after the final delivery, so a nak
 			// would lose the message. Hold it until the quarantine lands.
-			// Shutdown still ends the hold and loses it: a consumer that must
-			// keep every message uses an unlimited MaxDeliver.
 			if err := l.holdUntilQuarantined(ctx, msg, outcome.Reason); err != nil {
 				return err
 			}
@@ -215,15 +230,18 @@ func (l consumeLoop) apply(ctx context.Context, msg Message, outcome Outcome, fi
 	}
 }
 
+// holdUntilQuarantined extends a final delivery until its quarantine lands.
+// Cancellation does not end the hold, so shutdown waits for it. Extending
+// fails while the client reconnects; only a closed connection, which can no
+// longer keep the message, ends the hold.
 func (l consumeLoop) holdUntilQuarantined(ctx context.Context, msg Message, reason string) error {
+	ctx = context.WithoutCancel(ctx)
 	delay := time.Second
 	for {
-		if err := msg.InProgress(); err != nil {
-			return fmt.Errorf("extend final delivery: %w", err)
+		if err := msg.InProgress(); errors.Is(err, nats.ErrConnectionClosed) {
+			return fmt.Errorf("%w: %w", errFinalDeliveryLost, err)
 		}
-		if !sleep(ctx, delay) {
-			return ctx.Err()
-		}
+		time.Sleep(delay)
 		if err := l.handler.Quarantine(ctx, msg, reason); err == nil {
 			return nil
 		}

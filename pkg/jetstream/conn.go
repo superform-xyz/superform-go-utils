@@ -72,6 +72,10 @@ func dial(address, name string, opts ...nats.Option) (*Conn, error) {
 		nats.MaxReconnects(-1),
 		nats.ReconnectBufSize(-1),
 		nats.DrainTimeout(5 * time.Second),
+		// The broker is one PrivateLink hostname. INFO arrives before the TLS
+		// handshake, so a server URL it advertises could be injected and
+		// would receive this client's credentials on a later reconnect.
+		nats.IgnoreDiscoveredServers(),
 	}, opts...)
 	nc, err := nats.Connect(address, all...)
 	if err != nil {

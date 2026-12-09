@@ -350,6 +350,57 @@ func TestConsumeHoldsFinalDeliveryUntilQuarantined(t *testing.T) {
 	require.Len(t, deliveries, 1)
 }
 
+func TestConsumeHoldsFinalDeliveryThroughShutdown(t *testing.T) {
+	conn := runServer(t)
+	stream := createStream(t, conn, 1<<20)
+	consumer := createConsumer(t, stream, 1)
+	_, err := conn.Publish(t.Context(), testStream, "test.v1.final", "final", []byte("x"))
+	require.NoError(t, err)
+
+	h := &recordingHandler{fail: 1, handle: func(Message) Outcome { return Retried("dependency down") }}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- conn.Consume(ctx, testStreamContract, consumer, h, ConsumeOptions{}) }()
+	require.Eventually(t, func() bool {
+		deliveries, _ := h.snapshot()
+		return len(deliveries) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+	_, quarantined := h.snapshot()
+	require.Equal(t, "retries exhausted: dependency down", quarantined[1], "shutdown waits for the held quarantine")
+}
+
+func TestConsumeReportsALostFinalDelivery(t *testing.T) {
+	conn := runServer(t)
+	stream := createStream(t, conn, 1<<20)
+	consumer := createConsumer(t, stream, 1)
+	_, err := conn.Publish(t.Context(), testStream, "test.v1.final", "final", []byte("x"))
+	require.NoError(t, err)
+
+	h := &recordingHandler{fail: 100, handle: func(Message) Outcome { return Retried("dependency down") }}
+	done := make(chan error, 1)
+	go func() { done <- conn.Consume(t.Context(), testStreamContract, consumer, h, ConsumeOptions{}) }()
+	require.Eventually(t, func() bool {
+		deliveries, _ := h.snapshot()
+		return len(deliveries) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	conn.nc.Close()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, errFinalDeliveryLost)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Consume kept running after the held message could no longer be kept")
+	}
+}
+
+func TestDialIgnoresDiscoveredServers(t *testing.T) {
+	conn := runServer(t)
+	require.True(t, conn.nc.Opts.IgnoreDiscoveredServers, "INFO arrives before TLS, so advertised servers are never dialled")
+}
+
 func TestConsumeSkipsSupersededPendingMessage(t *testing.T) {
 	conn := runServer(t)
 	stream := createStream(t, conn, 1<<20)
