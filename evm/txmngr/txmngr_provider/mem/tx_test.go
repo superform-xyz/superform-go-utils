@@ -2,6 +2,7 @@ package mem
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"math/big"
 	"sync"
@@ -321,4 +322,64 @@ func legacyTx() *types.Transaction {
 
 func ptr[T any](value T) *T {
 	return &value
+}
+
+func TestIntentRefHasOneHolder(t *testing.T) {
+	t.Parallel()
+
+	db := NewTransactionsQ(nil)
+	sealed, claimed := "sealed-ref", "claimed-ref"
+	seal := txmngr_provider.Transaction{ID: "seal", IntentID: &sealed, Status: txmngr_provider.SealedTxStatus}
+	holder, err := db.InsertOrGetByIntentID(t.Context(), seal)
+	require.NoError(t, err)
+	require.Equal(t, "seal", holder.ID)
+
+	again := seal
+	again.ID = "second-seal"
+	holder, err = db.InsertOrGetByIntentID(t.Context(), again)
+	require.NoError(t, err)
+	require.Equal(t, "seal", holder.ID, "a second writer must observe the first holder")
+
+	_, err = db.InsertOrGet(txmngr_provider.Transaction{ID: "late", IntentID: &sealed, Status: txmngr_provider.PendingTxStatus})
+	require.ErrorIs(t, err, txmngr_provider.ErrIntentRefSealed)
+
+	opKey, payload := "op", "payload"
+	first := txmngr_provider.Transaction{
+		ID: "first", IntentID: &claimed, OperationKey: &opKey, PayloadHash: &payload, Status: txmngr_provider.PendingTxStatus,
+	}
+	_, err = db.InsertOrGet(first)
+	require.NoError(t, err)
+	retry := first
+	retry.ID = "retry"
+	stored, err := db.InsertOrGet(retry)
+	require.NoError(t, err)
+	require.Equal(t, "first", stored.ID, "an operation-key retry still returns the stored row")
+
+	_, err = db.InsertOrGet(txmngr_provider.Transaction{ID: "other", IntentID: &claimed, Status: txmngr_provider.PendingTxStatus})
+	require.ErrorIs(t, err, txmngr_provider.ErrIntentRefClaimed)
+	require.ErrorContains(t, err, "first")
+
+	holder, err = db.GetByIntentID(t.Context(), claimed)
+	require.NoError(t, err)
+	require.Equal(t, "first", holder.ID)
+	_, err = db.GetByIntentID(t.Context(), "unknown")
+	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+func TestSealedRowIsNeverUpdated(t *testing.T) {
+	t.Parallel()
+
+	ref := "ref"
+	db := NewTransactionsQ(nil)
+	_, err := db.InsertOrGetByIntentID(t.Context(),
+		txmngr_provider.Transaction{ID: "seal", IntentID: &ref, Status: txmngr_provider.SealedTxStatus})
+	require.NoError(t, err)
+
+	require.ErrorIs(t, db.UpdateIfActive(txmngr_provider.Transaction{ID: "seal", Status: txmngr_provider.PendingTxStatus}),
+		txmngr_provider.ErrStaleTransaction)
+	require.ErrorIs(t, db.UpdateNotification(txmngr_provider.Transaction{ID: "seal", NotifiedAt: ptr(time.Now())}),
+		txmngr_provider.ErrStaleTransaction)
+	stored, err := db.GetByIntentID(t.Context(), ref)
+	require.NoError(t, err)
+	require.Equal(t, txmngr_provider.SealedTxStatus, stored.Status)
 }

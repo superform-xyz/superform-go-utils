@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -85,9 +86,60 @@ func (t txsQ) InsertOrGet(tx txmngr_provider.Transaction) (*txmngr_provider.Tran
 			return &existing, nil
 		}
 	}
+	if err := txmngr_provider.IntentRefOwnerError(tx, t.state.intentOwner(tx.IntentID)); err != nil {
+		return nil, err
+	}
 
 	t.state.txs[tx.ID] = tx
 	return &tx, nil
+}
+
+func (t txsQ) InsertOrGetByIntentID(
+	ctx context.Context,
+	tx txmngr_provider.Transaction,
+) (*txmngr_provider.Transaction, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if tx.IntentID == nil || *tx.IntentID == "" {
+		return nil, errors.New("intent-keyed insert requires an intent id")
+	}
+	t.state.Lock()
+	defer t.state.Unlock()
+
+	if owner := t.state.intentOwner(tx.IntentID); owner != nil {
+		return owner, nil
+	}
+	t.state.txs[tx.ID] = tx
+	return &tx, nil
+}
+
+func (t txsQ) GetByIntentID(ctx context.Context, intentID string) (*txmngr_provider.Transaction, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.state.RLock()
+	defer t.state.RUnlock()
+
+	if owner := t.state.intentOwner(&intentID); owner != nil {
+		return owner, nil
+	}
+	return nil, sql.ErrNoRows
+}
+
+// intentOwner returns the row holding intentID, mirroring the unique partial
+// index the pg provider relies on. An empty intent ID is never owned. The
+// caller must hold the state lock.
+func (s *txsState) intentOwner(intentID *string) *txmngr_provider.Transaction {
+	if intentID == nil || *intentID == "" {
+		return nil
+	}
+	for _, existing := range s.txs {
+		if existing.IntentID != nil && *existing.IntentID == *intentID {
+			return &existing
+		}
+	}
+	return nil
 }
 
 func (t txsQ) InsertAttempt(attempt txmngr_provider.TransactionAttempt) error {
@@ -111,7 +163,7 @@ func (t txsQ) UpdateIfActive(tx txmngr_provider.Transaction) error {
 	defer t.state.Unlock()
 
 	current, ok := t.state.txs[tx.ID]
-	if !ok || current.IsCompleted() {
+	if !ok || !slices.Contains(txmngr_provider.ActiveStatuses(), current.Status) {
 		return txmngr_provider.ErrStaleTransaction
 	}
 	t.state.txs[tx.ID] = tx

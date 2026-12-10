@@ -150,7 +150,10 @@ type TxManager interface {
 	// Stop stops the tx manager
 	Stop()
 
-	// SendTxAsync sends a tx asynchronously
+	// SendTxAsync sends a tx asynchronously. A non-empty intentID is unique:
+	// the error wraps txmngr_provider.ErrIntentRefSealed if SealIntentRef
+	// closed it, or txmngr_provider.ErrIntentRefClaimed if another transaction
+	// owns it.
 	SendTxAsync(
 		ctx context.Context,
 		chainId uint64,
@@ -165,6 +168,14 @@ type TxManager interface {
 
 	// WaitTxCompleted waits for the tx completion
 	WaitTxCompleted(ctx context.Context, id string) (*txmngr_provider.Transaction, error)
+
+	// SealIntentRef atomically closes intentRef so no transaction can ever be
+	// queued for it, unless a transaction already owns it.
+	SealIntentRef(ctx context.Context, chainID uint64, intentRef string) (txmngr_provider.SealResult, error)
+
+	// LookupIntentRef reports whether nothing, a seal, or a transaction holds
+	// intentRef.
+	LookupIntentRef(ctx context.Context, intentRef string) (txmngr_provider.IntentRef, error)
 }
 
 // txManager is the implementation of the TxManager interface

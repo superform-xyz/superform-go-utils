@@ -24,11 +24,12 @@ const (
 	attemptsTable     = "transaction_attempts"
 	laneUnlockTimeout = 5 * time.Second
 
-	idTxsColumn      = "id"
-	chainIDTxsColumn = "chain_id"
-	senderTxsColumn  = "sender"
-	statusTxsColumn  = "status"
-	nextActionColumn = "next_action_at"
+	idTxsColumn       = "id"
+	chainIDTxsColumn  = "chain_id"
+	senderTxsColumn   = "sender"
+	statusTxsColumn   = "status"
+	intentIDTxsColumn = "intent_id"
+	nextActionColumn  = "next_action_at"
 
 	// attemptsOwnerJoin resolves each attempt's owning transaction, so a
 	// lane-wide nonce lookup can filter on the parent row's chain.
@@ -176,11 +177,67 @@ func (q transactionsQ) InsertOrGet(tx txmngr_provider.Transaction) (*txmngr_prov
 
 	var model txModel
 	if err = q.db.Get(&model, query, args...); err != nil {
-		return nil, fmt.Errorf("inserting transaction: %w", err)
+		return nil, q.intentRefInsertError(tx, fmt.Errorf("inserting transaction: %w", err))
 	}
 
 	if tx.OperationKey != nil && (model.PayloadHash == nil || tx.PayloadHash == nil || *model.PayloadHash != *tx.PayloadHash) {
 		return nil, txmngr_provider.ErrIdempotencyConflict
+	}
+	return txModelToTransaction(model)
+}
+
+// intentRefInsertError names a failed insert's cause when the row's intent ID
+// is already held. ON CONFLICT accepts one arbiter, which InsertOrGet spends on
+// the operation key, so a held intent ID surfaces as a unique violation; any
+// failure is classified by reading the holder rather than by matching driver
+// error codes. A seal is permanent, so once one holds the reference it is the
+// true reason the insert can never succeed.
+func (q transactionsQ) intentRefInsertError(tx txmngr_provider.Transaction, insertErr error) error {
+	if tx.IntentID == nil || *tx.IntentID == "" {
+		return insertErr
+	}
+	owner, err := q.GetByIntentID(context.Background(), *tx.IntentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return insertErr
+	}
+	if err != nil {
+		return fmt.Errorf("%w (reading intent reference holder: %w)", insertErr, err)
+	}
+	if ownerErr := txmngr_provider.IntentRefOwnerError(tx, owner); ownerErr != nil {
+		return ownerErr
+	}
+	return insertErr
+}
+
+// InsertOrGetByIntentID needs the unique partial index
+// "ON transactions (intent_id) WHERE intent_id IS NOT NULL" as its arbiter.
+// DO UPDATE, as in InsertOrGet, blocks on a concurrent uncommitted holder and
+// returns it, so racing writers all observe the single committed owner.
+func (q transactionsQ) InsertOrGetByIntentID(
+	ctx context.Context,
+	tx txmngr_provider.Transaction,
+) (*txmngr_provider.Transaction, error) {
+	if tx.IntentID == nil || *tx.IntentID == "" {
+		return nil, errors.New("intent-keyed insert requires an intent id")
+	}
+	if q.sender != nil && tx.Sender != *q.sender {
+		return nil, errors.New("transaction sender differs from queue signer")
+	}
+	modelData, err := transactionToTxModel(tx)
+	if err != nil {
+		return nil, fmt.Errorf("converting transaction %s to model data: %w", tx.ID, err)
+	}
+	query, args, err := q.inserter.SetMap(modelData).
+		Suffix(`ON CONFLICT (intent_id) WHERE intent_id IS NOT NULL
+                DO UPDATE SET intent_id = EXCLUDED.intent_id
+                RETURNING ` + transactionColumnList).
+		ToSql()
+	if err != nil {
+		return nil, fmt.Errorf("building intent-keyed insert: %w", err)
+	}
+	var model txModel
+	if err = q.db.GetContext(ctx, &model, query, args...); err != nil {
+		return nil, fmt.Errorf("inserting transaction for intent %s: %w", *tx.IntentID, err)
 	}
 	return txModelToTransaction(model)
 }
@@ -303,6 +360,19 @@ func (q transactionsQ) Get() (*txmngr_provider.Transaction, error) {
 	}
 
 	return tx, nil
+}
+
+func (q transactionsQ) GetByIntentID(ctx context.Context, intentID string) (*txmngr_provider.Transaction, error) {
+	query, args, err := psql.Select(transactionColumns...).From(txsTable).
+		Where(sq.Eq{intentIDTxsColumn: intentID}).ToSql()
+	if err != nil {
+		return nil, fmt.Errorf("building intent lookup: %w", err)
+	}
+	var model txModel
+	if err = q.db.GetContext(ctx, &model, query, args...); err != nil {
+		return nil, fmt.Errorf("getting transaction for intent %s: %w", intentID, err)
+	}
+	return txModelToTransaction(model)
 }
 
 func (q transactionsQ) SelectAttempts(transactionID string) ([]txmngr_provider.TransactionAttempt, error) {

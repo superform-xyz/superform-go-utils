@@ -27,6 +27,30 @@ func AttemptHashConflictError(hash, ownerTransactionID string) error {
 		ErrAttemptHashConflict, hash, ownerTransactionID)
 }
 
+// ErrIntentRefSealed is returned when a transaction is queued for an intent
+// reference that SealIntentRef already closed: no transaction may ever own it.
+var ErrIntentRefSealed = errors.New("intent reference is sealed")
+
+// ErrIntentRefClaimed is returned when a transaction is queued for an intent
+// reference that another transaction already owns.
+var ErrIntentRefClaimed = errors.New("intent reference already belongs to another transaction")
+
+// IntentRefOwnerError classifies the row that already holds a new row's intent
+// reference: a seal yields ErrIntentRefSealed and any other row yields
+// ErrIntentRefClaimed naming the owner, so every provider describes the
+// conflict identically. A nil owner, or the new row itself, yields nil.
+func IntentRefOwnerError(tx Transaction, owner *Transaction) error {
+	switch {
+	case owner == nil || owner.ID == tx.ID:
+		return nil
+	case owner.Status == SealedTxStatus:
+		return fmt.Errorf("%w: %s", ErrIntentRefSealed, *tx.IntentID)
+	default:
+		return fmt.Errorf("%w: intent reference %s belongs to transaction %s",
+			ErrIntentRefClaimed, *tx.IntentID, owner.ID)
+	}
+}
+
 // ErrStaleTransaction is returned when a conditional transaction update lost
 // a race with a terminal transition or notification acknowledgement.
 var ErrStaleTransaction = errors.New("transaction state changed before update")
@@ -55,6 +79,10 @@ const (
 	ConfirmingTxStatus TxStatus = "confirming"
 	PendingTxStatus    TxStatus = "pending"
 	FailedTxStatus     TxStatus = "failed"
+	// SealedTxStatus marks a row that only reserves its intent reference so no
+	// transaction can ever be queued for it. A sealed row carries no payload and
+	// is neither active nor terminal: it is never processed or notified.
+	SealedTxStatus TxStatus = "sealed"
 )
 
 // ActiveStatuses are the statuses of a transaction still being worked on. The
@@ -75,7 +103,14 @@ type TransactionsQ interface {
 	// Insert stores tx, replacing any row that already has its ID. Production
 	// writes go through InsertOrGet and the conditional updates below.
 	Insert(tx Transaction) error
+	// InsertOrGet stores tx unless its operation key already exists, and returns
+	// the stored row. A non-empty intent ID is unique: if another row holds it,
+	// the error wraps ErrIntentRefSealed or ErrIntentRefClaimed.
 	InsertOrGet(tx Transaction) (*Transaction, error)
+	// InsertOrGetByIntentID stores tx unless a row already holds tx.IntentID,
+	// and returns the row that holds it, so concurrent writers of one intent
+	// reference agree on a single owner. tx.IntentID must be non-empty.
+	InsertOrGetByIntentID(ctx context.Context, tx Transaction) (*Transaction, error)
 	InsertAttempt(attempt TransactionAttempt) error
 	// UpdateIfActive writes tx only while the stored row is still active, so a
 	// transition that lost a race with a terminal one reports ErrStaleTransaction.
@@ -84,6 +119,9 @@ type TransactionsQ interface {
 
 	Select() ([]Transaction, error)
 	Get() (*Transaction, error)
+	// GetByIntentID returns the row that holds intentID, or sql.ErrNoRows. The
+	// intent ID is unique across senders, so the lookup ignores any sender scope.
+	GetByIntentID(ctx context.Context, intentID string) (*Transaction, error)
 	SelectAttempts(transactionID string) ([]TransactionAttempt, error)
 	// SelectAttemptsByNonce returns immutable candidates for nonce on chain,
 	// across logical transaction owners. It is used only to advance past a
