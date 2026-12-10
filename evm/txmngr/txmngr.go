@@ -668,7 +668,7 @@ func (m *txManager) processTransactionStep(
 		if errors.Is(admissionErr, ErrUnsignedTransactionExpired) && len(attempts) == 0 &&
 			(tx.AssignedNonce == nil || lane.isTip(*tx.AssignedNonce)) {
 			tx.AssignedNonce = nil
-			if err := m.abandonTransaction(tx, "unsigned transaction expired before signing"); err != nil {
+			if err := m.abandonTransaction(tx, txmngr_provider.UnsignedExpiryReason); err != nil {
 				return err
 			}
 			return errLaneStateChanged

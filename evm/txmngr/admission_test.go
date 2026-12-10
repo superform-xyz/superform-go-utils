@@ -56,9 +56,11 @@ func TestExpiredUnsignedCancellationCannotDiscardSignedEvidence(t *testing.T) {
 			}
 			err := f.step("expired")
 			require.Error(t, err)
-			require.Equal(t, !signed, f.get("expired").IsCompleted())
+			got := f.get("expired")
+			require.Equal(t, !signed, got.IsCompleted())
+			require.Equal(t, !signed, got.NeverBroadcast(), "only an abandoned unsigned row proves no broadcast")
 			if !signed {
-				require.Nil(t, f.get("expired").AssignedNonce)
+				require.Nil(t, got.AssignedNonce)
 			}
 			f.cl.AssertNotCalled(t, "SendTransaction", mock.Anything, mock.Anything)
 		})

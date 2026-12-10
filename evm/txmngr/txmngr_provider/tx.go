@@ -199,6 +199,20 @@ type Transaction struct {
 	CreatedAt            time.Time
 }
 
+// UnsignedExpiryReason is the terminal message of a transaction the manager
+// abandoned before signing its first attempt.
+const UnsignedExpiryReason = "unsigned transaction expired before signing"
+
+// NeverBroadcast reports whether the manager abandoned the transaction before
+// signing any attempt. The manager writes UnsignedExpiryReason only when no
+// attempt exists and after it releases the reserved nonce, so no copy of this
+// transaction can reach a chain.
+func (tx *Transaction) NeverBroadcast() bool {
+	return tx.Status == ErroredTxStatus && tx.Msg == UnsignedExpiryReason &&
+		tx.AssignedNonce == nil && tx.Tx == nil && tx.Receipt == nil &&
+		tx.NonceConsumedAt == nil && tx.RejectedAttemptHash == nil && !tx.BroadcastPending
+}
+
 // IsCompleted returns true if the transaction is completed.
 func (tx *Transaction) IsCompleted() bool {
 	return tx.Status == ErroredTxStatus ||
