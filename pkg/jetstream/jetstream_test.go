@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	natsjs "github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
@@ -28,14 +29,14 @@ var testStreamContract = StreamContract{
 	MaxMsgsPerSubject: 1, Duplicates: 10 * time.Minute,
 }
 
-func runServer(t *testing.T) *Conn {
+func runServer(t *testing.T, opts ...nats.Option) *Conn {
 	t.Helper()
 	s, err := server.NewServer(&server.Options{Port: -1, JetStream: true, StoreDir: t.TempDir(), NoLog: true, NoSigs: true})
 	require.NoError(t, err)
 	go s.Start()
 	require.True(t, s.ReadyForConnections(10*time.Second), "nats-server not ready")
 	t.Cleanup(func() { s.Shutdown(); s.WaitForShutdown() })
-	conn, err := dial(s.ClientURL(), "test")
+	conn, err := dial(s.ClientURL(), "test", opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
@@ -397,8 +398,11 @@ func TestConsumeReportsALostFinalDelivery(t *testing.T) {
 }
 
 func TestDialIgnoresDiscoveredServers(t *testing.T) {
-	conn := runServer(t)
-	require.True(t, conn.nc.Opts.IgnoreDiscoveredServers, "INFO arrives before TLS, so advertised servers are never dialled")
+	conn := runServer(t, func(opts *nats.Options) error {
+		opts.IgnoreDiscoveredServers = false
+		return nil
+	})
+	require.True(t, conn.nc.Opts.IgnoreDiscoveredServers)
 }
 
 func TestConsumeSkipsSupersededPendingMessage(t *testing.T) {
