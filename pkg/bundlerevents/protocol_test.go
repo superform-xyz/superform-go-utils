@@ -16,13 +16,9 @@ func TestProtocolLatestSnapshot(t *testing.T) {
 	p, err := s.ProtocolContext()
 	require.NoError(t, err)
 	require.Nil(t, p)
-	require.NoError(t, s.SetProtocolContext(ProtocolContext{Owner: OwnerBundler, ExecutionStatus: "pending"}))
-	p, err = s.ProtocolContext()
-	require.NoError(t, err)
-	require.False(t, p.Ready)
-	p.Owner = OwnerPersephone
+	p = &ProtocolContext{ExecutionStatus: "pending"}
 	require.Error(t, s.SetProtocolContext(*p))
-	p.Ready = true
+	p.Routes = []PlannedRoute{{ChainID: e.ChainID, Kind: e.Kind, ExecutionID: e.ExecutionID}}
 	for i := range 11 {
 		h := Hook{Position: uint32(i), ChainID: 8453, HookID: "hook", OccurrenceID: fmt.Sprintf("8453:%d:hook", i), ExecutionID: e.ExecutionID, Kind: e.Kind, ActionType: 1}
 		if i == 2 || i == 10 {
@@ -43,6 +39,9 @@ func TestProtocolLatestSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, plan.Generation, got.Generation)
 	require.Equal(t, p.Hooks, got.Hooks)
+	require.Equal(t, p.Routes, got.Routes)
+	require.NotContains(t, string(latest.Protocol), `"owner"`)
+	require.NotContains(t, string(latest.Protocol), `"ready"`)
 	require.Equal(t, e.ObservationID(), latest.Executions[0].ObservationID())
 	require.Equal(t, s.Transaction, latest.Transaction)
 	s.Revision++
@@ -66,8 +65,45 @@ func TestProtocolLatestSnapshot(t *testing.T) {
 	require.ErrorContains(t, err, "size limit")
 }
 
+func TestPlannedRoutesBeforeAndAfterExecution(t *testing.T) {
+	s := fixtures()["same_chain_deposit"]
+	src, dst := userOp(), destination()
+	s.Transaction.UserAddress = src.Sender
+	s.Executions = nil
+	source := PlannedRoute{Kind: src.Kind, ExecutionID: src.ExecutionID, ChainID: src.ChainID}
+	target := PlannedRoute{Kind: dst.Kind, ExecutionID: dst.ExecutionID, ChainID: dst.ChainID, BridgeProvider: "across"}
+	p := ProtocolContext{
+		ExecutionStatus: "pending",
+		Hooks:           []Hook{{Kind: dst.Kind, ExecutionID: dst.ExecutionID, ChainID: dst.ChainID, HookID: "deposit", OccurrenceID: "42161:0:deposit"}},
+		Routes:          []PlannedRoute{target, source, target},
+	}
+	require.NoError(t, s.SetProtocolContext(p))
+	first, err := s.ProtocolContext()
+	require.NoError(t, err)
+	require.Equal(t, []PlannedRoute{source, target}, first.Routes)
+	p.Routes = []PlannedRoute{source}
+	require.Error(t, s.SetProtocolContext(p), "missing destination for planned hook")
+	p.Routes = []PlannedRoute{source, target}
+	require.NoError(t, s.SetProtocolContext(p))
+	same, err := s.ProtocolContext()
+	require.NoError(t, err)
+	require.Equal(t, first.Generation, same.Generation)
+	p.Routes[1].BridgeProvider = ""
+	require.NoError(t, s.SetProtocolContext(p))
+	unknown, err := s.ProtocolContext()
+	require.NoError(t, err)
+	require.NotEqual(t, first.Generation, unknown.Generation)
+	s.Executions = []Execution{dst}
+	p.Selections = []ExecutionSelection{{Kind: dst.Kind, ExecutionID: dst.ExecutionID, ChainID: dst.ChainID, ObservationID: dst.ObservationID()}}
+	require.Error(t, s.SetProtocolContext(p), "unplanned provider")
+	p.Routes[1] = target
+	require.NoError(t, s.SetProtocolContext(p))
+	p.Routes[0].BridgeProvider = "across"
+	require.Error(t, s.SetProtocolContext(p), "source cannot claim a bridge provider")
+}
+
 func TestBadProtocolDoesNotBreakOtherConsumers(t *testing.T) {
-	for _, raw := range []string{`"bad"`, `{"version":2}`, `{"version":1,"execution_status":"pending","owner":"bundler","generation":"wrong"}`} {
+	for _, raw := range []string{`"bad"`, `{"version":3}`, `{"version":2,"execution_status":"pending","generation":"wrong"}`} {
 		s := fixtures()["same_chain_deposit"]
 		s.Protocol = json.RawMessage(raw)
 		_, err := Marshal(s)
