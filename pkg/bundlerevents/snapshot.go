@@ -15,6 +15,7 @@ package bundlerevents
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,8 @@ type TransactionSnapshot struct {
 	// Executions are every transaction reference Bundler observed for the
 	// intent, ordered by ObservationID. The list only grows.
 	Executions []Execution `json:"executions"`
+	// Decode this extension separately so other consumers can ignore future versions.
+	Protocol json.RawMessage `json:"protocol_context,omitempty"`
 }
 
 // Submission is when and with what an intent was queued for execution.

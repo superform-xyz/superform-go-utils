@@ -36,6 +36,9 @@ func Marshal(s *TransactionSnapshot) ([]byte, error) {
 		}
 		previous = id
 	}
+	if _, err := s.ProtocolContext(); err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	if err := WriteJSON(&buf, s); err != nil {
 		return nil, fmt.Errorf("encode transaction snapshot: %w", err)
