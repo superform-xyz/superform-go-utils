@@ -12,10 +12,7 @@ import (
 	"strings"
 )
 
-const (
-	OwnerBundler    = "bundler"
-	OwnerPersephone = "persephone"
-)
+const protocolVersion = 2
 
 // Hook identifies one occurrence in the original request order. Deliberately
 // exclude calldata, signatures and hook parameters from the broker contract.
@@ -29,6 +26,20 @@ type Hook struct {
 	Kind         ExecutionKind `json:"kind"`
 }
 
+// PlannedRoute describes an execution before any receipt exists. Several
+// bridge legs can share a destination execution. An unknown provider is empty.
+type PlannedRoute struct {
+	ChainID        uint64        `json:"chain_id"`
+	Kind           ExecutionKind `json:"kind"`
+	ExecutionID    string        `json:"execution_id"`
+	BridgeProvider string        `json:"bridge_provider,omitempty"`
+}
+
+func compareRoutes(a, b PlannedRoute) int {
+	return cmp.Or(cmp.Compare(a.ChainID, b.ChainID), cmp.Compare(a.Kind, b.Kind),
+		cmp.Compare(a.ExecutionID, b.ExecutionID), cmp.Compare(a.BridgeProvider, b.BridgeProvider))
+}
+
 // ExecutionSelection points to one successful attempt in the cumulative
 // execution ledger. UserOpHash is the EntryPoint hash of the submitted op.
 type ExecutionSelection struct {
@@ -39,21 +50,24 @@ type ExecutionSelection struct {
 	UserOpHash    string        `json:"userop_hash,omitempty"`
 }
 
-// ProtocolContext is private to the consumers of execution settlement. Owner
-// is chosen on first submission, even if a late build fills the plan afterwards.
+// ProtocolContext carries build and execution facts once the plan is available.
+// Consumers decide which protocols apply.
 type ProtocolContext struct {
 	Version         int                  `json:"version"`
 	Generation      string               `json:"generation"`
-	Owner           string               `json:"owner"`
-	Ready           bool                 `json:"ready"`
 	Hooks           []Hook               `json:"hooks"`
+	Routes          []PlannedRoute       `json:"routes"`
 	Selections      []ExecutionSelection `json:"selections"`
 	ExecutionStatus string               `json:"execution_status"`
 	ExecutionErrors []string             `json:"execution_errors"`
 }
 
+// SetProtocolContext attaches a complete plan with stable route and attempt ordering.
 func (s *TransactionSnapshot) SetProtocolContext(p ProtocolContext) error {
-	p.Version = 1
+	p.Version = protocolVersion
+	p.Routes = slices.Clone(p.Routes)
+	slices.SortFunc(p.Routes, compareRoutes)
+	p.Routes = slices.Compact(p.Routes)
 	p.Selections = slices.Clone(p.Selections)
 	slices.SortFunc(p.Selections, func(a, b ExecutionSelection) int { return cmp.Compare(a.ObservationID, b.ObservationID) })
 	if err := p.validate(s); err != nil {
@@ -68,8 +82,7 @@ func (s *TransactionSnapshot) SetProtocolContext(p ProtocolContext) error {
 	return nil
 }
 
-// ProtocolContext returns nil for older publishers. Malformed or unsupported
-// metadata is distinct from a missing extension or a pending build.
+// ProtocolContext returns nil for snapshots without a complete plan.
 func (s *TransactionSnapshot) ProtocolContext() (*ProtocolContext, error) {
 	if len(s.Protocol) == 0 {
 		return nil, nil
@@ -92,10 +105,10 @@ func (s *TransactionSnapshot) ProtocolContext() (*ProtocolContext, error) {
 func (p ProtocolContext) generation(s *TransactionSnapshot) string {
 	inputs := struct {
 		Intent, Sender string
-		Ready          bool
 		Hooks          []Hook
+		Routes         []PlannedRoute
 		Selections     []ExecutionSelection
-	}{s.TransactionID, strings.ToLower(s.Transaction.UserAddress), p.Ready, p.Hooks, p.Selections}
+	}{s.TransactionID, strings.ToLower(s.Transaction.UserAddress), p.Hooks, p.Routes, p.Selections}
 	if len(inputs.Selections) == 0 {
 		inputs.Selections = nil
 	}
@@ -111,27 +124,30 @@ type executionKey struct {
 }
 
 func (p ProtocolContext) validate(s *TransactionSnapshot) error {
-	if p.Version != 1 || !slices.Contains(transactionStatuses, p.ExecutionStatus) {
+	if p.Version != protocolVersion || !slices.Contains(transactionStatuses, p.ExecutionStatus) {
 		return errors.New("unsupported protocol version or execution status")
-	}
-	switch p.Owner {
-	case OwnerBundler, OwnerPersephone:
-	default:
-		return errors.New("invalid protocol owner")
-	}
-	if !p.Ready {
-		if p.Owner != OwnerBundler || len(p.Hooks) != 0 || len(p.Selections) != 0 {
-			return errors.New("incomplete build must retain Bundler ownership without plan or selections")
-		}
-		return nil
 	}
 	sender := strings.ToLower(s.Transaction.UserAddress)
 	if len(p.Hooks) == 0 || !nonZeroHex(sender, 20) {
-		return errors.New("ready protocol plan requires hooks and account")
+		return errors.New("protocol plan requires hooks and account")
+	}
+	routes := make(map[executionKey]map[string]bool, len(p.Routes))
+	for i, route := range p.Routes {
+		if route.ChainID == 0 || route.ChainID > math.MaxInt64 || !identity(route.ExecutionID) ||
+			(route.Kind != ExecutionKindUserOp && route.Kind != ExecutionKindDestination) ||
+			(route.BridgeProvider != "" && (route.Kind != ExecutionKindDestination || !identity(route.BridgeProvider))) ||
+			(i > 0 && compareRoutes(p.Routes[i-1], route) >= 0) {
+			return fmt.Errorf("invalid planned route at position %d", i)
+		}
+		key := executionKey{route.ChainID, route.Kind, route.ExecutionID}
+		if routes[key] == nil {
+			routes[key] = make(map[string]bool)
+		}
+		routes[key][route.BridgeProvider] = true
 	}
 	for i, h := range p.Hooks {
-		if uint64(h.Position) != uint64(i) || h.ChainID == 0 || h.ChainID > math.MaxInt64 || !identity(h.HookID) || !identity(h.ExecutionID) ||
-			(h.Kind != ExecutionKindUserOp && h.Kind != ExecutionKindDestination) || h.OccurrenceID != fmt.Sprintf("%d:%d:%s", h.ChainID, i, h.HookID) {
+		if uint64(h.Position) != uint64(i) || !identity(h.HookID) || routes[executionKey{h.ChainID, h.Kind, h.ExecutionID}] == nil ||
+			h.OccurrenceID != fmt.Sprintf("%d:%d:%s", h.ChainID, i, h.HookID) {
 			return fmt.Errorf("invalid hook occurrence at position %d", i)
 		}
 	}
@@ -144,7 +160,11 @@ func (p ProtocolContext) validate(s *TransactionSnapshot) error {
 	for _, sel := range p.Selections {
 		e, ok := refs[sel.ObservationID]
 		key := executionKey{sel.ChainID, sel.Kind, sel.ExecutionID}
-		if !ok || e.Validate() != nil || sel.ObservationID <= prior || seen[key] ||
+		var provider string
+		if e.Destination != nil {
+			provider = e.Destination.BridgeProvider
+		}
+		if !ok || e.Validate() != nil || sel.ObservationID <= prior || seen[key] || !routes[key][provider] ||
 			!strings.EqualFold(e.IntentID, s.TransactionID) || e.Sender != sender || e.Kind != sel.Kind || e.ChainID != sel.ChainID || e.ExecutionID != sel.ExecutionID ||
 			(sel.UserOpHash != "" && (sel.Kind != ExecutionKindUserOp || !nonZeroHex(sel.UserOpHash, 32))) {
 			return errors.New("invalid or conflicting execution selection")
