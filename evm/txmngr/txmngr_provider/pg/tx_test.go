@@ -51,6 +51,28 @@ func TestCountByChain(t *testing.T) {
 	require.NoError(t, mockDB.ExpectationsWereMet())
 }
 
+func TestCountByChainKeepsTheSenderScope(t *testing.T) {
+	t.Parallel()
+
+	sqlDB, mockDB, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	sender := common.HexToAddress("0x0000000000000000000000000000000000000001")
+
+	mockDB.ExpectQuery(
+		"SELECT chain_id, COUNT(*) AS count FROM transactions WHERE status IN ($1,$2,$3) AND sender = $4 GROUP BY chain_id",
+	).
+		WithArgs("pending", "processing", "confirming", sender.Hex()).
+		WillReturnRows(sqlmock.NewRows([]string{"chain_id", "count"}).AddRow(8453, 1))
+
+	counts, err := NewSenderTransactionsQ(sqlx.NewDb(sqlDB, "sqlmock"), sender).CountByChain(
+		context.Background(), txmngr_provider.ActiveStatuses()...,
+	)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]uint64{8453: 1}, counts)
+	require.NoError(t, mockDB.ExpectationsWereMet())
+}
+
 func TestNormalizedHash(t *testing.T) {
 	t.Parallel()
 

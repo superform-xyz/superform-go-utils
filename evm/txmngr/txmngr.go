@@ -425,9 +425,18 @@ func (m *txManager) observeTransactionMetrics(ctx context.Context) {
 // processTxs advances a bounded batch of due transactions. Nonce assignment is
 // serialized per chain by the lane lock; chains advance concurrently.
 func (m *txManager) processTxs(ctx context.Context) {
+	active, countErr := m.transactionsQ.CountByChain(ctx, txmngr_provider.ActiveStatuses()...)
+	if countErr != nil && ctx.Err() == nil {
+		log.Error().Err(countErr).Msg("failed to count active transactions; visiting every lane in rotation")
+	}
+
 	var workers errgroup.Group
 	workers.SetLimit(maxChainWorkers)
 	for _, chainID := range m.nextWorkChainIDs(maxChainWorkers) {
+		// Idle chains keep their rotation slot, so busy chains are not visited sooner.
+		if countErr == nil && active[chainID] == 0 {
+			continue
+		}
 		workers.Go(func() error {
 			m.processLaneBatch(ctx, chainID)
 			return nil
