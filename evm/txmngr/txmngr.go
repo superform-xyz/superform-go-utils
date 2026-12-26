@@ -425,17 +425,18 @@ func (m *txManager) observeTransactionMetrics(ctx context.Context) {
 // processTxs advances a bounded batch of due transactions. Nonce assignment is
 // serialized per chain by the lane lock; chains advance concurrently.
 func (m *txManager) processTxs(ctx context.Context) {
-	active, err := m.transactionsQ.CountByChain(ctx, txmngr_provider.ActiveStatuses()...)
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Error().Err(err).Msg("failed to count active transactions; visiting every lane in rotation")
-		}
-		active = nil
+	active, countErr := m.transactionsQ.CountByChain(ctx, txmngr_provider.ActiveStatuses()...)
+	if countErr != nil && ctx.Err() == nil {
+		log.Error().Err(countErr).Msg("failed to count active transactions; visiting every lane in rotation")
 	}
 
 	var workers errgroup.Group
 	workers.SetLimit(maxChainWorkers)
-	for _, chainID := range m.nextWorkChainIDs(maxChainWorkers, active) {
+	for _, chainID := range m.nextWorkChainIDs(maxChainWorkers) {
+		// Idle chains keep their rotation slot, so busy chains are not visited sooner.
+		if countErr == nil && active[chainID] == 0 {
+			continue
+		}
 		workers.Go(func() error {
 			m.processLaneBatch(ctx, chainID)
 			return nil
@@ -453,8 +454,7 @@ func (m *txManager) logLane(ctx context.Context, chainID uint64, err error, msg 
 	log.Error().Err(err).Str("sender", m.sender.Hex()).Uint64("chainId", chainID).Msg(msg)
 }
 
-// nextWorkChainIDs rotates over configured chains with active rows; a nil map makes every chain eligible.
-func (m *txManager) nextWorkChainIDs(limit int, active map[uint64]uint64) []uint64 {
+func (m *txManager) nextWorkChainIDs(limit int) []uint64 {
 	chainIDs := slices.Sorted(maps.Keys(m.clients))
 	if len(chainIDs) == 0 || limit <= 0 {
 		return nil
@@ -465,17 +465,10 @@ func (m *txManager) nextWorkChainIDs(limit int, active map[uint64]uint64) []uint
 	defer m.workMu.Unlock()
 	start := m.nextChainIndex % len(chainIDs)
 	selected := make([]uint64, 0, limit)
-	for offset := range chainIDs {
-		if len(selected) == limit {
-			break
-		}
-		index := (start + offset) % len(chainIDs)
-		if active != nil && active[chainIDs[index]] == 0 {
-			continue
-		}
-		selected = append(selected, chainIDs[index])
-		m.nextChainIndex = (index + 1) % len(chainIDs)
+	for offset := range limit {
+		selected = append(selected, chainIDs[(start+offset)%len(chainIDs)])
 	}
+	m.nextChainIndex = (start + limit) % len(chainIDs)
 	return selected
 }
 

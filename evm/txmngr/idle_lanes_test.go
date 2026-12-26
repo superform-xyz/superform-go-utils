@@ -146,79 +146,95 @@ func TestIdleTickTakesNoLaneLock(t *testing.T) {
 	}
 }
 
-func TestNewRowOnLastChainIsPickedUpOnNextTick(t *testing.T) {
+// referenceRotation restates the rotation used before idle lanes were skipped:
+// the next four chain IDs in order, wrapping, whatever work they have.
+func referenceRotation(chains, tick int) []uint64 {
+	size := min(maxChainWorkers, chains)
+	window := make([]uint64, 0, size)
+	for slot := range size {
+		window = append(window, uint64((tick*size+slot)%chains)+1)
+	}
+	return window
+}
+
+func TestAllChainsBusyKeepsTheOriginalVisitSequence(t *testing.T) {
+	t.Parallel()
+
+	for _, chains := range []int{1, 3, 4, 5, 6, 14} {
+		t.Run(fmt.Sprintf("%d chains", chains), func(t *testing.T) {
+			t.Parallel()
+
+			statuses := txmngr_provider.ActiveStatuses()
+			seed := make([]txmngr_provider.Transaction, 0, chains)
+			for chainID := uint64(1); chainID <= uint64(chains); chainID++ {
+				seed = append(seed, laneRow(chainID, statuses[chainID%uint64(len(statuses))], time.Now().Add(-time.Second)))
+			}
+			mngr, q := newLaneSpyManager(t, chains, seed...)
+
+			// After this many ticks the cursor is back where it started.
+			for tick := range chains {
+				mngr.processTxs(t.Context())
+				_, lanes := q.take()
+				require.Equal(t, slices.Sorted(slices.Values(referenceRotation(chains, tick))), lanes, "tick %d", tick)
+			}
+			for _, tx := range seed {
+				stored, err := q.FilterByIds(tx.ID).Get()
+				require.NoError(t, err)
+				require.Equal(t, ptr(uint64(0)), stored.AssignedNonce, tx.ID)
+			}
+		})
+	}
+}
+
+// However work comes and goes, a tick visits exactly the busy chains of the
+// original window: never another chain, never a busy one late.
+func TestIdleChainsAreDroppedWithoutMovingTheRotation(t *testing.T) {
+	t.Parallel()
+
+	const chains = 14
+	mngr, q := newLaneSpyManager(t, chains)
+	random := rand.New(rand.NewSource(1))
+	for tick := range 1_000 {
+		busy := map[uint64]bool{}
+		for chainID := uint64(1); chainID <= chains; chainID++ {
+			status := txmngr_provider.SucceedTxStatus
+			if busy[chainID] = random.Intn(3) == 0; busy[chainID] {
+				status = txmngr_provider.PendingTxStatus
+			}
+			row := laneRow(chainID, status, time.Now().Add(time.Hour))
+			row.ID = fmt.Sprint(chainID)
+			require.NoError(t, q.Insert(row))
+		}
+		var want []uint64
+		for _, chainID := range referenceRotation(chains, tick) {
+			if busy[chainID] {
+				want = append(want, chainID)
+			}
+		}
+		mngr.processTxs(t.Context())
+		_, lanes := q.take()
+		require.ElementsMatch(t, want, lanes, "tick %d", tick)
+	}
+}
+
+func TestNewRowWaitsForItsRotationSlot(t *testing.T) {
 	t.Parallel()
 
 	mngr, q := newLaneSpyManager(t, 14)
-	mngr.processTxs(t.Context())
 	id, err := mngr.SendTxAsync(t.Context(), 14, common.HexToAddress("0x01"), nil, 21_000, nil, nil, nil)
 	require.NoError(t, err)
 	q.take()
 
-	mngr.processTxs(t.Context())
-
-	_, lanes := q.take()
-	require.Equal(t, []uint64{14}, lanes)
-	stored, err := q.FilterByIds(id).Get()
-	require.NoError(t, err)
-	require.Equal(t, txmngr_provider.ConfirmingTxStatus, stored.Status)
-	require.Equal(t, ptr(uint64(0)), stored.AssignedNonce)
-}
-
-func TestMoreBusyChainsThanWorkersAreAllServed(t *testing.T) {
-	t.Parallel()
-
-	busy := []uint64{1, 2, 3, 5, 7, 8, 11, 13, 14}
-	seed := make([]txmngr_provider.Transaction, 0, len(busy))
-	statuses := txmngr_provider.ActiveStatuses()
-	for i, chainID := range busy {
-		seed = append(seed, laneRow(chainID, statuses[i%len(statuses)], time.Now().Add(-time.Second)))
-	}
-	mngr, q := newLaneSpyManager(t, 14, seed...)
-
-	// Nine chains at four per tick need three ticks; the third wraps around.
-	for _, want := range [][]uint64{{1, 2, 3, 5}, {7, 8, 11, 13}, {1, 2, 3, 14}} {
+	// Chain 14 is in the fourth window: 1-4, 5-8, 9-12, then 13, 14, 1, 2.
+	for _, want := range [][]uint64{nil, nil, nil, {14}} {
 		mngr.processTxs(t.Context())
 		_, lanes := q.take()
 		require.Equal(t, want, lanes)
 	}
-	for _, tx := range seed {
-		stored, err := q.FilterByIds(tx.ID).Get()
-		require.NoError(t, err)
-		require.Equal(t, ptr(uint64(0)), stored.AssignedNonce, tx.ID)
-	}
-}
-
-// A chain with work must be visited within one full rotation however the other
-// chains' work comes and goes.
-func TestBusyChainIsNotStarvedByChangingActiveSet(t *testing.T) {
-	t.Parallel()
-
-	const chains, maxGap = 14, 4 // ceil(14 chains / 4 per tick)
-	clients := make(map[uint64]EthClient, chains)
-	for chainID := uint64(1); chainID <= chains; chainID++ {
-		clients[chainID] = nil
-	}
-	random := rand.New(rand.NewSource(1))
-	for steady := uint64(1); steady <= chains; steady++ {
-		mngr := New(nil, clients, common.Address{}, nil, nil, nil).(*txManager)
-		gap := 0
-		for tick := range 5_000 {
-			active := map[uint64]uint64{steady: 1}
-			for chainID := uint64(1); chainID <= chains; chainID++ {
-				if random.Intn(2) == 0 {
-					active[chainID] = 1
-				}
-			}
-			picked := mngr.nextWorkChainIDs(maxChainWorkers, active)
-			require.Len(t, picked, min(maxChainWorkers, len(active)), "no worker idles while a chain has work")
-			gap++
-			if slices.Contains(picked, steady) {
-				gap = 0
-			}
-			require.Less(t, gap, maxGap, "chain %d starved at tick %d", steady, tick)
-		}
-	}
+	stored, err := q.FilterByIds(id).Get()
+	require.NoError(t, err)
+	require.Equal(t, txmngr_provider.ConfirmingTxStatus, stored.Status)
+	require.Equal(t, ptr(uint64(0)), stored.AssignedNonce)
 }
 
 func TestActiveChainWithoutClientIsIgnored(t *testing.T) {
