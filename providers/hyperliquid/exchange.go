@@ -94,16 +94,44 @@ func DecodeSignatureScalar(raw string) ([]byte, error) {
 	return out, nil
 }
 
+// Decode each exact wire name at most once. encoding/json's struct decoder
+// folds case and silently accepts duplicate members, including signature fields.
+func decodeExchangeObject(raw []byte, fields map[string]any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		if err != nil || !ok || fields[name] == nil || decoder.Decode(fields[name]) != nil {
+			return false
+		}
+		delete(fields, name)
+	}
+	token, err := decoder.Token()
+	return err == nil && token == json.Delim('}') && decoder.Decode(new(any)) == io.EOF
+}
+
 // DecodeEnvelope parses strict wire fields without requiring expiry or a
 // current nonce. Applications enforce their own size and admission limits.
 func DecodeEnvelope(raw []byte) (SignedEnvelope, error) {
 	var request ExchangeRequest
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
+	var signature json.RawMessage
+	var nonce *int64
+	var recovery *uint64
+	if !decodeExchangeObject(raw, map[string]any{
+		"action": &request.Action, "nonce": &nonce, "signature": &signature,
+		"vaultAddress": &request.VaultAddress, "expiresAfter": &request.ExpiresAfter,
+	}) || !decodeExchangeObject(signature, map[string]any{
+		"r": &request.Signature.R, "s": &request.Signature.S, "v": &recovery,
+	}) {
 		return SignedEnvelope{}, ErrMalformedEnvelope
 	}
-	if request.Nonce < 0 || len(request.Action) == 0 || (request.ExpiresAfter != nil && *request.ExpiresAfter <= 0) {
+	// A zero nonce and recovery ID are valid wire values. Neither may be
+	// inferred from an omitted or null field.
+	if nonce == nil || *nonce < 0 || recovery == nil || len(request.Action) == 0 || request.Action[0] != '{' ||
+		(request.ExpiresAfter != nil && *request.ExpiresAfter <= 0) {
 		return SignedEnvelope{}, ErrMalformedEnvelope
 	}
 	r, err := DecodeSignatureScalar(request.Signature.R)
@@ -114,12 +142,12 @@ func DecodeEnvelope(raw []byte) (SignedEnvelope, error) {
 	if err != nil {
 		return SignedEnvelope{}, ErrMalformedEnvelope
 	}
-	v := request.Signature.V
+	v := *recovery
 	if v != 0 && v != 1 && v != 27 && v != 28 {
 		return SignedEnvelope{}, ErrMalformedEnvelope
 	}
 	envelope := SignedEnvelope{
-		Action: request.Action, Nonce: request.Nonce, ExpiresAfter: request.ExpiresAfter,
+		Action: request.Action, Nonce: *nonce, ExpiresAfter: request.ExpiresAfter,
 		Signature: append(append(r, s...), byte(v)),
 	}
 	if request.VaultAddress != nil {

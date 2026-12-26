@@ -89,6 +89,32 @@ func TestExchangePreDispatchFailuresSendNothing(t *testing.T) {
 	}
 }
 
+func TestDecodeEnvelopeRejectsAmbiguousAuthorization(t *testing.T) {
+	const raw = `{"action":{"type":"cancelByCloid"},"nonce":0,"signature":{"r":"0x1","s":"0x2","v":0}}`
+	envelope, err := DecodeEnvelope([]byte(raw))
+	require.NoError(t, err)
+	require.Zero(t, envelope.Nonce)
+	require.Zero(t, envelope.Signature[64])
+	for _, test := range []struct{ from, to string }{
+		{`"nonce":0,`, ``},
+		{`"nonce":0`, `"nonce":null`},
+		{`"nonce":0`, `"nonce":1,"nonce":0`},
+		{`"nonce":0`, `"Nonce":0`},
+		{`"action":`, `"action":{},"action":`},
+		{`{"type":"cancelByCloid"}`, `null`},
+		{`"signature":`, `"signature":{},"signature":`},
+		{`"r":"0x1"`, `"r":"0x2","r":"0x1"`},
+		{`,"v":0`, ``},
+		{`"v":0`, `"v":null`},
+		{`"v":0`, `"v":1,"\u0076":0`},
+		{`"v":0`, `"v":0,"secret":"sensitive"`},
+	} {
+		_, err := DecodeEnvelope([]byte(strings.Replace(raw, test.from, test.to, 1)))
+		require.ErrorIs(t, err, ErrMalformedEnvelope, "rewriting %s to %s", test.from, test.to)
+		require.NotContains(t, err.Error(), "sensitive")
+	}
+}
+
 func TestExchangeAttemptFactsRetainUncertaintyAndExcludeSecrets(t *testing.T) {
 	const secret = "signed-payload-or-credential-secret"
 	for _, test := range []struct {

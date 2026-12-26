@@ -116,9 +116,12 @@ No private key is required by this package. Reconstruct typed actions after
 storage: JSON object key order is not a substitute for signed msgpack order.
 `WithActionEncodingLimit` lets applications retain their own size limit.
 
-`DecodeEnvelope` and `NewExchangeRequest` handle signature scalars and wire
-serialization. Callers enforce mandatory expiry, nonce ownership, account
-eligibility and immutable action identity before submitting.
+`DecodeEnvelope` requires exact, unique envelope and signature field names.
+Both `nonce` and signature `v` must be explicit, including when zero. It keeps
+the action JSON intact so callers can compare it to the expected typed action.
+`NewExchangeRequest` handles signature scalars and wire serialization.
+Callers enforce mandatory expiry, nonce ownership, account eligibility and
+immutable action identity before submitting.
 
 `NewExchangeClient(endpoint, httpClient, options...)` copies the injected
 `http.Client`, disables redirects and defaults to a 4 MiB response limit.
