@@ -1665,6 +1665,7 @@ var feePolicyRejectionMessages = []string{
 var permanentRejectionMessages = []string{
 	// gas limit and intrinsic gas
 	"gas limit too high",
+	"exceeds max transaction gas limit",
 	"exceeds block gas limit",
 	"tx gas limit exceeds",
 	"intrinsic gas too low",
