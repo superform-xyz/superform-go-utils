@@ -302,6 +302,8 @@ func TestSendErrorClassificationCoversEveryPredicate(t *testing.T) {
 		{message: "invalid params", code: -32602, permanentRejection: true, disposition: broadcastTransactionRejectedPermanent},
 		{message: "standard transaction gas limit error", code: 803, permanentRejection: true, disposition: broadcastTransactionRejectedPermanent},
 		{message: "gas limit too high: have 17597473, max 16777216", code: -32000, permanentRejection: true, disposition: broadcastTransactionRejectedPermanent},
+		{message: "exceeds max transaction gas limit", code: -32000, permanentRejection: true, disposition: broadcastTransactionRejectedPermanent},
+		{message: "exceeds max transaction gas limit", disposition: broadcastAmbiguous},
 		{message: "legacy block gas limit error", code: -38015, permanentRejection: true, disposition: broadcastTransactionRejectedPermanent},
 		{message: "legacy intrinsic gas error", code: -38013, permanentRejection: true, disposition: broadcastTransactionRejectedPermanent},
 		{message: "standard nonce gap", code: 2, retryableRejection: true, disposition: broadcastTransactionRejectedRetryable},
@@ -331,6 +333,7 @@ func TestSendErrorClassificationCoversEveryPredicate(t *testing.T) {
 			require.Equal(t, tt.permanentRejection, isPermanentTransactionRejectionError(err))
 			require.Equal(t, tt.retryableRejection, isRetryableTransactionRejectionError(err))
 			require.Equal(t, tt.disposition, classifyBroadcastError(err))
+			require.Equal(t, tt.disposition, classifyBroadcastError(fmt.Errorf("sending transaction: %w", err)))
 		})
 	}
 
