@@ -159,6 +159,10 @@ func (c *client) ListOpportunities(ctx context.Context, query OpportunityQuery) 
 	if err := c.getJSON(ctx, opportunitiesPath, values, &out); err != nil {
 		return nil, fmt.Errorf("merkl opportunities: %w", err)
 	}
+	// Only an array can signal the end of a complete snapshot.
+	if out == nil {
+		return nil, &ResponseError{Err: fmt.Errorf("merkl opportunities: page %d returned null instead of an array", query.Page)}
+	}
 	return out, nil
 }
 
