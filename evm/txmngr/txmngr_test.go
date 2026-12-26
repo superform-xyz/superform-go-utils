@@ -1797,9 +1797,9 @@ func TestWorkChainsRotateInBoundedBatches(t *testing.T) {
 		clients[chainID] = nil
 	}
 	mngr := New(nil, clients, common.Address{}, nil, nil, nil).(*txManager)
-	require.Equal(t, []uint64{1, 2, 3, 4}, mngr.nextWorkChainIDs(4))
-	require.Equal(t, []uint64{5, 6, 1, 2}, mngr.nextWorkChainIDs(4))
-	require.Equal(t, []uint64{3, 4, 5, 6}, mngr.nextWorkChainIDs(4))
+	require.Equal(t, []uint64{1, 2, 3, 4}, mngr.nextWorkChainIDs(4, nil))
+	require.Equal(t, []uint64{5, 6, 1, 2}, mngr.nextWorkChainIDs(4, nil))
+	require.Equal(t, []uint64{3, 4, 5, 6}, mngr.nextWorkChainIDs(4, nil))
 }
 
 func TestTerminalNotificationRetriesUntilAcknowledged(t *testing.T) {
