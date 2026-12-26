@@ -187,6 +187,48 @@ func TestListOpportunitiesDecodesCampaignWindowStrings(t *testing.T) {
 	assert.Equal(t, "1785276000", opps[0].LatestCampaignEnd)
 }
 
+func TestListAllOpportunitiesDistinguishesNullFromEmpty(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		firstFull bool
+		lastPage  string
+		wantError bool
+	}{
+		{"null first page", false, "null", true},
+		{"null after full page", true, "null", true},
+		{"empty first page", false, "[]", false},
+		{"empty after full page", true, "[]", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.firstFull && r.URL.Query().Get("page") == "0" {
+					_, _ = w.Write([]byte(`[{"id":"a"}]`))
+					return
+				}
+				_, _ = w.Write([]byte(tc.lastPage))
+			}))
+			defer srv.Close()
+
+			c := mustNew(t, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+			opps, err := c.ListAllOpportunities(t.Context(), OpportunityQuery{Items: 1})
+			if tc.wantError {
+				var invalid *ResponseError
+				require.ErrorAs(t, err, &invalid)
+				require.Nil(t, opps)
+				return
+			}
+			require.NoError(t, err)
+			if tc.firstFull {
+				require.Equal(t, []Opportunity{{ID: "a"}}, opps)
+			} else {
+				require.Empty(t, opps)
+			}
+		})
+	}
+}
+
 func TestListAllOpportunitiesPaginates(t *testing.T) {
 	t.Parallel()
 
